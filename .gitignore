@@ -1,0 +1,45 @@
+# ============================================================
+# このリポジトリで追跡するもの（いるもの）
+# - アプリ本体・設定: main.py / pyproject.toml / 起動.vbs
+# - バックエンド・テスト: src/ / tests/
+# - 標準設定: config/default_pipeline.json / metrics_presets.json / skeleton_coco17.json
+# - フロントエンドソース: frontend/src/ / index.html / package.json / package-lock.json / tsconfig.json / vite.config.ts
+# ============================================================
+
+# ============================================================
+# 除外するもの（いらないもの：環境依存・生成物・ローカルデータ）
+# ============================================================
+
+# --- Python 仮想環境・キャッシュ ---
+.venv/
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# --- Node.js / フロントエンドビルド生成物 ---
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# --- 解析出力・ログ・ユーザープリセット・バイナリ計測データ ---
+outputs/
+config/user_presets/
+*.npz
+*.npy
+*.log
+
+# --- OS / エディタ / 環境変数 ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+.env
+.env.local

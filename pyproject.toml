@@ -1,0 +1,23 @@
+[project]
+name = "pose-physics-workbench"
+version = "0.1.0"
+description = "Biomechanics pose normalization, signal smoothing, metric DAG, and publication SVG workbench"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.14",
+    "opencv-python>=4.10",
+    "pandas>=2.2",
+    "matplotlib>=3.9",
+    "pywebview>=5.3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "nodeenv>=1.9",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

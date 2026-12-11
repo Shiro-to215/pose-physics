@@ -1,0 +1,74 @@
+{
+  "default_metrics": [
+    {
+      "id": "left_knee_angle",
+      "metric_type": "three_point_angle",
+      "label": "左膝関節角度",
+      "enabled": true,
+      "params": {
+        "a": "left_hip",
+        "b": "left_knee",
+        "c": "left_ankle",
+        "mode": "interior"
+      }
+    },
+    {
+      "id": "right_knee_angle",
+      "metric_type": "three_point_angle",
+      "label": "右膝関節角度",
+      "enabled": true,
+      "params": {
+        "a": "right_hip",
+        "b": "right_knee",
+        "c": "right_ankle",
+        "mode": "interior"
+      }
+    },
+    {
+      "id": "left_hip_angle",
+      "metric_type": "three_point_angle",
+      "label": "左股関節角度",
+      "enabled": true,
+      "params": {
+        "a": "left_shoulder",
+        "b": "left_hip",
+        "c": "left_knee",
+        "mode": "interior"
+      }
+    },
+    {
+      "id": "trunk_lean_angle",
+      "metric_type": "three_point_angle",
+      "label": "体幹前傾角",
+      "enabled": true,
+      "params": {
+        "a": "mid_shoulder",
+        "b": "mid_hip",
+        "c": "vertical",
+        "mode": "signed"
+      }
+    },
+    {
+      "id": "mid_hip_velocity",
+      "metric_type": "point_velocity",
+      "label": "腰中点速度",
+      "enabled": true,
+      "params": {
+        "point": "mid_hip",
+        "components": ["vx", "vy", "speed"],
+        "diff_method": "central"
+      }
+    },
+    {
+      "id": "left_ankle_velocity",
+      "metric_type": "point_velocity",
+      "label": "左足首速度",
+      "enabled": false,
+      "params": {
+        "point": "left_ankle",
+        "components": ["vx", "vy", "speed"],
+        "diff_method": "central"
+      }
+    }
+  ]
+}

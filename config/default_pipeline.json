@@ -1,0 +1,35 @@
+{
+  "preset_name": "default",
+  "preprocess": {
+    "min_score": 0.45,
+    "max_flip_px": 15.0,
+    "max_jump_px": 60.0,
+    "edge_margin_px": 20.0,
+    "max_gap_frames": 10,
+    "interpolation": "linear"
+  },
+  "normalize": {
+    "use_undistort": true,
+    "auto_flip_x_forward": true,
+    "ground_y_mode": "auto_ankle_p5",
+    "manual_ground_y_m": 0.0,
+    "time_zero_mode": "video_start",
+    "time_zero_frame": 0
+  },
+  "smoothing": {
+    "method": "butterworth",
+    "cutoff_hz": 12.0,
+    "order": 4,
+    "window_ms": 45.0,
+    "polyorder": 3,
+    "diff_method": "central"
+  },
+  "svg": {
+    "layout": "both",
+    "style_preset": "poster",
+    "fonttype": "none",
+    "show_raw": true,
+    "show_interpolated_style": true,
+    "comparison_filters": []
+  }
+}
