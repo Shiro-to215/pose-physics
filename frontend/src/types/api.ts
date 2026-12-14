@@ -1,7 +1,12 @@
 export type InterpolationMethod = "linear" | "cubic";
 export type GroundYMode = "auto_ankle_p5" | "board_origin" | "manual";
 export type TimeZeroMode = "video_start" | "detection_start" | "custom_frame";
-export type SmoothingMethod = "butterworth" | "savgol" | "moving_average" | "none";
+export type SmoothingMethod =
+  | "butterworth"
+  | "weighted_whittaker"
+  | "savgol"
+  | "moving_average"
+  | "none";
 export type DiffMethod = "central" | "savgol";
 export type SvgLayout = "individual" | "stacked" | "both";
 export type SvgStylePreset = "poster" | "paper";
@@ -32,6 +37,16 @@ export interface SmoothingConfig {
   window_ms: number;
   polyorder: number;
   diff_method: DiffMethod;
+  winter_correction: boolean;
+  hampel_enabled: boolean;
+  hampel_window_ms: number;
+  hampel_n_sigma: number;
+  use_body_group_cutoffs: boolean;
+  group_cutoffs_hz: {
+    trunk: number;
+    mid: number;
+    distal: number;
+  };
 }
 
 export interface MetricSpec {
@@ -166,22 +181,43 @@ export interface NormalizationInspectResponse {
   qc: QualityReport | null;
 }
 
+export interface PreviewMetricsSummary {
+  pos_rms_mm: number | null;
+  vx_max_mps: number | null;
+  vy_max_mps: number | null;
+  acc_jitter: number | null;
+}
+
 export interface MidHipCurve {
   label: string;
   x_m: (number | null)[];
   y_m: (number | null)[];
   vx_mps: (number | null)[];
   vy_mps: (number | null)[];
+  metrics?: PreviewMetricsSummary;
+}
+
+export interface ResidualAnalysisPayload {
+  cutoffs_hz: number[];
+  rms_x_mm: number[];
+  rms_y_mm: number[];
+  rms_total_mm: number[];
+  recommended_hz: number | null;
+  noise_line_slope: number | null;
+  noise_line_intercept_mm: number | null;
 }
 
 export interface SmoothingPreviewResponse {
   trial_meta: TrialMeta;
+  target_point: string;
+  target_label_ja: string;
   time_axis_sec: number[];
   frames: number[];
   interpolated_mask: boolean[];
   raw: MidHipCurve;
   primary: MidHipCurve;
   comparisons: MidHipCurve[];
+  residual_analysis?: ResidualAnalysisPayload;
   qc: QualityReport | null;
 }
 
@@ -295,7 +331,8 @@ export interface PywebviewApi {
   preview_smoothing(
     poseDir: string,
     normPath: string,
-    config: PipelineConfig
+    config: PipelineConfig,
+    targetPoint?: string
   ): Promise<SmoothingPreviewResponse>;
   convert_to_unified_npz(
     calibPath: string | null,

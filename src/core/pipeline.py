@@ -5,7 +5,13 @@ from typing import Any, Callable
 
 from src.core.normalize import normalize_trial
 from src.core.preprocess import preprocess_trial
-from src.core.smoothing import compare_smoothers, smooth_trajectory, smoothing_label
+from src.core.smoothing import (
+    _contiguous_true_runs,
+    compare_smoothers,
+    compute_winter_residual_analysis,
+    smooth_trajectory,
+    smoothing_label,
+)
 from src.io.norm_loader import load_normalization
 from src.io.pose_loader import discover_trials, load_pose_trial
 from src.metrics.kinematics import _differentiate_2d
@@ -13,6 +19,8 @@ from src.metrics.registry import execute_metrics
 from src.metrics.virtual_points import PointStore
 from src.models.config import PipelineConfig
 from src.models.trial import NormalizationModel, PipelineOutput, PoseTrial
+
+import numpy as np
 
 
 class AnalysisPipeline:
@@ -48,48 +56,86 @@ class AnalysisPipeline:
         pose_dir: Path | str,
         norm_source: Path | str | NormalizationModel,
         config: PipelineConfig,
+        target_point: str = "mid_hip",
     ) -> dict[str, Any]:
-        """Run Stages 1-3 and compute Mid-Hip trajectory (X, Y) and velocity (Vx, Vy) curves."""
+        """Run Stages 1-3 and compute target-point curves, quantitative metrics, and Winter residual analysis."""
         trial, norm = self._prepare_normalized_trial(pose_dir, norm_source, config)
         trial.smooth_xy_m = smooth_trajectory(
-            trial.norm_xy_m, trial.valid_mask, trial.fps, config.smoothing
+            trial.norm_xy_m, trial.valid_mask, trial.fps, config.smoothing, scores=trial.scores
         )
         comparison_trajs = compare_smoothers(
             trial.norm_xy_m,
             trial.valid_mask,
             trial.fps,
             config.svg.comparison_filters,
+            scores=trial.scores,
         )
 
-        def _extract_mid_hip(xy_m: Any, diff_method: str, window_ms: float) -> tuple[dict[str, Any], Any]:
-            store = PointStore(xy_m, trial.valid_mask, trial.interpolated_mask)
-            mh_xy, mh_valid, mh_interp = store.get("mid_hip")
-            vx, vy = _differentiate_2d(
-                mh_xy, mh_valid, trial.timestamps_sec, trial.fps, diff_method, window_ms=window_ms
-            )
-            return {
-                "x_m": mh_xy[:, 0],
-                "y_m": mh_xy[:, 1],
-                "vx_mps": vx,
-                "vy_mps": vy,
-            }, mh_interp
+        sl = (
+            trial.active_slice
+            if trial.active_slice.stop > trial.active_slice.start
+            else slice(0, len(trial.timestamps_sec))
+        )
 
-        raw_curve, mh_interp = _extract_mid_hip(trial.norm_xy_m, "central", 45.0)
-        primary_curve, _ = _extract_mid_hip(
-            trial.smooth_xy_m, config.smoothing.diff_method, config.smoothing.window_ms
+        def _extract_target(
+            xy_m: Any,
+            diff_method: str,
+            window_ms: float,
+            raw_ref_xy: np.ndarray | None,
+        ) -> tuple[dict[str, Any], Any, np.ndarray]:
+            store = PointStore(xy_m, trial.valid_mask, trial.interpolated_mask)
+            pt_xy, pt_valid, pt_interp = store.get(target_point)
+            vx, vy = _differentiate_2d(
+                pt_xy, pt_valid, trial.timestamps_sec, trial.fps, diff_method, window_ms=window_ms
+            )
+            metrics = _compute_preview_metrics(
+                pt_xy, raw_ref_xy, vx, vy, trial.timestamps_sec, sl
+            )
+            return (
+                {
+                    "x_m": pt_xy[:, 0],
+                    "y_m": pt_xy[:, 1],
+                    "vx_mps": vx,
+                    "vy_mps": vy,
+                    "metrics": metrics,
+                },
+                pt_interp,
+                pt_xy,
+            )
+
+        raw_curve, pt_interp, raw_pt_xy = _extract_target(
+            trial.norm_xy_m, "central", 45.0, None
+        )
+        primary_curve, _, _ = _extract_target(
+            trial.smooth_xy_m,
+            config.smoothing.diff_method,
+            config.smoothing.window_ms,
+            raw_pt_xy,
         )
         comp_curves = []
         for ccfg, (clabel, cxy) in zip(config.svg.comparison_filters, comparison_trajs.items()):
-            ccurve, _ = _extract_mid_hip(cxy, ccfg.diff_method, ccfg.window_ms)
+            ccurve, _, _ = _extract_target(cxy, ccfg.diff_method, ccfg.window_ms, raw_pt_xy)
             comp_curves.append({"label": clabel, **ccurve})
+
+        residual = compute_winter_residual_analysis(
+            trial.norm_xy_m,
+            trial.valid_mask,
+            trial.fps,
+            target_point,
+            trial.active_slice,
+            effective_order=config.smoothing.order,
+            winter_correction=config.smoothing.winter_correction,
+        )
 
         return {
             "trial": trial,
             "norm": norm,
-            "interpolated_mask": mh_interp,
+            "target_point": target_point,
+            "interpolated_mask": pt_interp,
             "raw": {"label": "生データ", **raw_curve},
             "primary": {"label": smoothing_label(config.smoothing), **primary_curve},
             "comparisons": comp_curves,
+            "residual_analysis": residual,
         }
 
     def run_trial(
@@ -103,13 +149,14 @@ class AnalysisPipeline:
 
         # Stage 3: Signal Smoothing (+ optional filter comparisons)
         trial.smooth_xy_m = smooth_trajectory(
-            trial.norm_xy_m, trial.valid_mask, trial.fps, config.smoothing
+            trial.norm_xy_m, trial.valid_mask, trial.fps, config.smoothing, scores=trial.scores
         )
         comparison_trajs = compare_smoothers(
             trial.norm_xy_m,
             trial.valid_mask,
             trial.fps,
             config.svg.comparison_filters,
+            scores=trial.scores,
         )
 
         # Stage 4: Pluggable Metrics DAG
@@ -188,6 +235,50 @@ class AnalysisPipeline:
             output_dir=output_dir,
             progress_cb=progress_cb,
         )
+
+
+def _compute_preview_metrics(
+    xy: np.ndarray,
+    raw_ref_xy: np.ndarray | None,
+    vx: np.ndarray,
+    vy: np.ndarray,
+    ts: np.ndarray,
+    active_slice: slice,
+) -> dict[str, float | None]:
+    """Compute quantitative smoothing diagnostics over the active frame range."""
+    pos_rms_mm: float | None = 0.0
+    if raw_ref_xy is not None:
+        d = xy[active_slice] - raw_ref_xy[active_slice]
+        fin = np.isfinite(d[:, 0]) & np.isfinite(d[:, 1])
+        if np.any(fin):
+            pos_rms_mm = 1000.0 * float(np.sqrt(np.mean(d[fin, 0] ** 2 + d[fin, 1] ** 2)))
+        else:
+            pos_rms_mm = None
+
+    vx_sl = vx[active_slice]
+    vy_sl = vy[active_slice]
+    ts_sl = ts[active_slice]
+    vx_fin = vx_sl[np.isfinite(vx_sl)]
+    vy_fin = vy_sl[np.isfinite(vy_sl)]
+    vx_max = float(np.max(np.abs(vx_fin))) if vx_fin.size > 0 else None
+    vy_max = float(np.max(np.abs(vy_fin))) if vy_fin.size > 0 else None
+
+    jitters: list[np.ndarray] = []
+    fin_v = np.isfinite(vx_sl) & np.isfinite(vy_sl)
+    for s, e in _contiguous_true_runs(fin_v):
+        if e - s < 4:
+            continue
+        ax = np.gradient(vx_sl[s:e], ts_sl[s:e])
+        ay = np.gradient(vy_sl[s:e], ts_sl[s:e])
+        jitters.append(np.diff(ax) ** 2 + np.diff(ay) ** 2)
+    acc_jitter = float(np.sqrt(np.mean(np.concatenate(jitters)))) if jitters else None
+
+    return {
+        "pos_rms_mm": pos_rms_mm,
+        "vx_max_mps": vx_max,
+        "vy_max_mps": vy_max,
+        "acc_jitter": acc_jitter,
+    }
 
 
 def _build_batch_row(

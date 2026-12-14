@@ -232,6 +232,7 @@ export const App: React.FC = () => {
           normPath={normPath}
           config={config}
           onConfigChange={setConfig}
+          skeletonMeta={skeletonMeta}
           onBackStep={() => setStep(1)}
           onNextStep={() => setStep(3)}
         />

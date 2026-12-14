@@ -335,24 +335,41 @@ class WorkbenchBridge:
             }
         )
 
+    def _resolve_point_label_ja(self, point_name: str) -> str:
+        skel = self.get_skeleton_meta()
+        kp_names: list[str] = skel.get("keypoint_names", [])
+        kp_ja: list[str] = skel.get("keypoint_names_ja", [])
+        if point_name in kp_names:
+            return kp_ja[kp_names.index(point_name)]
+        for vp in skel.get("virtual_points", []):
+            if vp.get("name") == point_name:
+                return str(vp.get("label_ja", point_name))
+        return point_name
+
     def preview_smoothing(
         self,
         pose_dir: str,
         norm_path: str,
         config_dict: dict[str, Any],
+        target_point: str = "mid_hip",
     ) -> dict[str, Any]:
         cfg = PipelineConfig.from_dict(config_dict)
-        res = self._pipeline.preview_mid_hip_smoothing(pose_dir, norm_path, cfg)
+        res = self._pipeline.preview_mid_hip_smoothing(
+            pose_dir, norm_path, cfg, target_point=target_point
+        )
         t: PoseTrial = res["trial"]
         return _sanitize(
             {
                 "trial_meta": self._serialize_trial_meta(t),
+                "target_point": target_point,
+                "target_label_ja": self._resolve_point_label_ja(target_point),
                 "time_axis_sec": t.time_axis_sec,
                 "frames": list(range(int(t.raw_xy_px.shape[0]))),
                 "interpolated_mask": res["interpolated_mask"],
                 "raw": res["raw"],
                 "primary": res["primary"],
                 "comparisons": res["comparisons"],
+                "residual_analysis": res["residual_analysis"],
                 "qc": self._serialize_qc(t.qc),
             }
         )

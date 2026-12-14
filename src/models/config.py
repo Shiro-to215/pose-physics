@@ -8,7 +8,7 @@ from typing import Any, Literal
 InterpolationMethod = Literal["linear", "cubic"]
 GroundYMode = Literal["auto_ankle_p5", "board_origin", "manual"]
 TimeZeroMode = Literal["video_start", "detection_start", "custom_frame"]
-SmoothingMethod = Literal["butterworth", "savgol", "moving_average", "none"]
+SmoothingMethod = Literal["butterworth", "weighted_whittaker", "savgol", "moving_average", "none"]
 DiffMethod = Literal["central", "savgol"]
 SvgLayout = Literal["individual", "stacked", "both"]
 SvgStylePreset = Literal["poster", "paper"]
@@ -61,6 +61,13 @@ class NormalizeConfig:
         )
 
 
+DEFAULT_GROUP_CUTOFFS_HZ: dict[str, float] = {
+    "trunk": 8.0,
+    "mid": 10.0,
+    "distal": 12.0,
+}
+
+
 @dataclass
 class SmoothingConfig:
     """Signal smoothing parameters expressed in Hz or milliseconds."""
@@ -71,9 +78,23 @@ class SmoothingConfig:
     window_ms: float = 45.0
     polyorder: int = 3
     diff_method: DiffMethod = "central"
+    winter_correction: bool = True
+    hampel_enabled: bool = False
+    hampel_window_ms: float = 35.0
+    hampel_n_sigma: float = 3.0
+    use_body_group_cutoffs: bool = False
+    group_cutoffs_hz: dict[str, float] = field(
+        default_factory=lambda: dict(DEFAULT_GROUP_CUTOFFS_HZ)
+    )
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SmoothingConfig:
+        raw_groups = data.get("group_cutoffs_hz") or {}
+        groups = dict(DEFAULT_GROUP_CUTOFFS_HZ)
+        if isinstance(raw_groups, dict):
+            for k in ("trunk", "mid", "distal"):
+                if k in raw_groups and raw_groups[k] is not None:
+                    groups[k] = float(raw_groups[k])
         return cls(
             method=str(data.get("method", "butterworth")),  # type: ignore[arg-type]
             cutoff_hz=float(data.get("cutoff_hz", 12.0)),
@@ -81,6 +102,12 @@ class SmoothingConfig:
             window_ms=float(data.get("window_ms", 45.0)),
             polyorder=int(data.get("polyorder", 3)),
             diff_method=str(data.get("diff_method", "central")),  # type: ignore[arg-type]
+            winter_correction=bool(data.get("winter_correction", True)),
+            hampel_enabled=bool(data.get("hampel_enabled", False)),
+            hampel_window_ms=float(data.get("hampel_window_ms", 35.0)),
+            hampel_n_sigma=float(data.get("hampel_n_sigma", 3.0)),
+            use_body_group_cutoffs=bool(data.get("use_body_group_cutoffs", False)),
+            group_cutoffs_hz=groups,
         )
 
 

@@ -22,7 +22,17 @@
     "order": 4,
     "window_ms": 45.0,
     "polyorder": 3,
-    "diff_method": "central"
+    "diff_method": "central",
+    "winter_correction": true,
+    "hampel_enabled": false,
+    "hampel_window_ms": 35.0,
+    "hampel_n_sigma": 3.0,
+    "use_body_group_cutoffs": false,
+    "group_cutoffs_hz": {
+      "trunk": 8.0,
+      "mid": 10.0,
+      "distal": 12.0
+    }
   },
   "svg": {
     "layout": "both",

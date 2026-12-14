@@ -3,6 +3,8 @@ import type {
   MidHipCurve,
   PipelineConfig,
   PresetItem,
+  ResidualAnalysisPayload,
+  SkeletonMeta,
   SmoothingConfig,
   SmoothingPreviewResponse,
   VideoDescriptor,
@@ -16,50 +18,39 @@ interface Step2SmoothingViewProps {
   normPath: string;
   config: PipelineConfig;
   onConfigChange: (next: PipelineConfig) => void;
+  skeletonMeta: SkeletonMeta | null;
   onBackStep: () => void;
   onNextStep: () => void;
 }
 
-const COMP_CANDIDATES: { id: string; label: string; cfg: SmoothingConfig }[] = [
+const QUICK_HZ_LIST = [6, 8, 10, 12, 15];
+
+const COMP_OTHER_CANDIDATES: {
+  id: string;
+  label: string;
+  cfg: Partial<SmoothingConfig> & { method: SmoothingConfig["method"] };
+}[] = [
   {
     id: "sg_45",
     label: "Savitzky-Golay (45 ms)",
-    cfg: {
-      method: "savgol",
-      cutoff_hz: 12,
-      order: 4,
-      window_ms: 45,
-      polyorder: 3,
-      diff_method: "central",
-    },
-  },
-  {
-    id: "bw_6",
-    label: "Butterworth (6 Hz)",
-    cfg: {
-      method: "butterworth",
-      cutoff_hz: 6,
-      order: 4,
-      window_ms: 45,
-      polyorder: 3,
-      diff_method: "central",
-    },
+    cfg: { method: "savgol", window_ms: 45, polyorder: 3 },
   },
   {
     id: "ma_45",
     label: "移動平均 (45 ms)",
-    cfg: {
-      method: "moving_average",
-      cutoff_hz: 12,
-      order: 4,
-      window_ms: 45,
-      polyorder: 3,
-      diff_method: "central",
-    },
+    cfg: { method: "moving_average", window_ms: 45 },
   },
 ];
 
-const COMP_COLORS = ["#0F7B6C", "#D97706", "#7C3AED"];
+const COMP_COLORS = ["#0F7B6C", "#D97706", "#7C3AED", "#DB2777", "#0284C7"];
+
+function makeBaseSmoothing(base: SmoothingConfig): SmoothingConfig {
+  return {
+    ...base,
+    hampel_enabled: base.hampel_enabled,
+    use_body_group_cutoffs: false,
+  };
+}
 
 function buildPointsList(
   xs: (number | null)[],
@@ -93,8 +84,6 @@ interface MidHipChartProps {
   title: string;
   xUnit: string;
   yUnit: string;
-  xLabel: string;
-  yLabel: string;
   rawX: (number | null)[];
   rawY: (number | null)[];
   primaryX: (number | null)[];
@@ -127,7 +116,7 @@ const MidHipChart: React.FC<MidHipChartProps> = ({
   showGroundGuide = false,
 }) => {
   const W = 820;
-  const H = 205;
+  const H = 200;
   const padL = 56;
   const padR = 18;
   const padT = 14;
@@ -225,11 +214,16 @@ const MidHipChart: React.FC<MidHipChartProps> = ({
     <div className="plot-panel" style={{ cursor: isTimeChart ? "crosshair" : "default" }}>
       <div className="plot-panel-header">
         <div className="plot-panel-title">
-          {title} <span className="field-label">({xUnit} / {yUnit})</span>
+          {title}{" "}
+          <span className="field-label">
+            ({xUnit} / {yUnit})
+          </span>
         </div>
         <div className="plot-panel-stats num">
           {curPx !== null && curPy !== null
-            ? `${xUnit === "s" ? "t" : "X"}=${curPx.toFixed(2)}${xUnit} ・ ${yUnit.startsWith("m/s") ? "V" : "Y"}=${curPy.toFixed(3)} ${yUnit}`
+            ? `${xUnit === "s" ? "t" : "X"}=${curPx.toFixed(2)}${xUnit} ・ ${
+                yUnit.startsWith("m/s") ? "V" : "Y"
+              }=${curPy.toFixed(3)} ${yUnit}`
             : "-"}
         </div>
       </div>
@@ -345,7 +339,6 @@ const MidHipChart: React.FC<MidHipChartProps> = ({
           />
         ))}
 
-        {/* Synced cursor */}
         {curPx !== null && Number.isFinite(curPx) && (
           <>
             {isTimeChart && (
@@ -375,6 +368,146 @@ const MidHipChart: React.FC<MidHipChartProps> = ({
   );
 };
 
+interface ResidualChartProps {
+  residual: ResidualAnalysisPayload;
+  activeCutoffHz: number;
+  onApplyCutoff: (hz: number) => void;
+}
+
+const WinterResidualChart: React.FC<ResidualChartProps> = ({
+  residual,
+  activeCutoffHz,
+  onApplyCutoff,
+}) => {
+  const { cutoffs_hz, rms_total_mm, rms_x_mm, rms_y_mm, recommended_hz, noise_line_slope, noise_line_intercept_mm } =
+    residual;
+  if (!cutoffs_hz || cutoffs_hz.length < 2) return null;
+
+  const W = 820;
+  const H = 190;
+  const padL = 56;
+  const padR = 18;
+  const padT = 16;
+  const padB = 30;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const xMin = cutoffs_hz[0];
+  const xMax = cutoffs_hz[cutoffs_hz.length - 1];
+  const yMaxRaw = Math.max(...rms_total_mm, ...rms_x_mm, ...rms_y_mm, 1);
+  const yMax = yMaxRaw * 1.1;
+  const toX = (f: number) => padL + ((f - xMin) / Math.max(1e-6, xMax - xMin)) * plotW;
+  const toY = (r: number) => padT + plotH - (r / Math.max(1e-6, yMax)) * plotH;
+
+  const makePts = (ys: number[]) =>
+    cutoffs_hz.map((f, i) => `${toX(f).toFixed(1)},${toY(ys[i]).toFixed(1)}`).join(" ");
+
+  const hasNoiseLine =
+    noise_line_slope !== null && noise_line_intercept_mm !== null;
+
+  return (
+    <div className="notion-card" style={{ padding: "12px 14px" }}>
+      <div className="notion-card-header">
+        <div>
+          <h3 className="notion-card-title">
+            Winter 残差解析（仮：カットオフ Hz vs 残差 RMS）
+          </h3>
+          <div className="field-label">
+            高周波側のノイズ回帰直線との遷移点が推奨カットオフ周波数の目安です（グラフは今後再設計予定）。
+          </div>
+        </div>
+        {recommended_hz !== null && (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => onApplyCutoff(recommended_hz)}
+            title="主フィルタのカットオフに反映"
+          >
+            推奨目安: {recommended_hz.toFixed(0)} Hz を適用
+          </button>
+        )}
+      </div>
+
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: "block" }}>
+        {[0, 0.25, 0.5, 0.75, 1].map((r, i) => {
+          const yv = r * yMax;
+          return (
+            <g key={i}>
+              <line x1={padL} y1={toY(yv)} x2={W - padR} y2={toY(yv)} stroke="#EFEFED" />
+              <text x={padL - 7} y={toY(yv) + 3.5} textAnchor="end" fontSize={10.5} fill="#787774" className="num">
+                {yv.toFixed(1)}
+              </text>
+            </g>
+          );
+        })}
+        {cutoffs_hz
+          .filter((_, idx) => idx % 2 === 0 || idx === cutoffs_hz.length - 1)
+          .map((f) => (
+            <text key={f} x={toX(f)} y={H - 8} textAnchor="middle" fontSize={10.5} fill="#787774" className="num">
+              {f}Hz
+            </text>
+          ))}
+
+        <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="#C7C6C0" />
+        <line x1={padL} y1={padT + plotH} x2={W - padR} y2={padT + plotH} stroke="#C7C6C0" />
+
+        {hasNoiseLine && (
+          <line
+            x1={toX(xMin)}
+            y1={toY(Math.max(0, Math.min(yMax, (noise_line_intercept_mm ?? 0) + (noise_line_slope ?? 0) * xMin)))}
+            x2={toX(xMax)}
+            y2={toY(Math.max(0, Math.min(yMax, (noise_line_intercept_mm ?? 0) + (noise_line_slope ?? 0) * xMax)))}
+            stroke="#9B9A97"
+            strokeDasharray="4 3"
+            strokeWidth={1.3}
+          />
+        )}
+
+        <polyline fill="none" stroke="#9B9A97" strokeWidth={1.1} strokeDasharray="2 2" points={makePts(rms_x_mm)} />
+        <polyline fill="none" stroke="#0F7B6C" strokeWidth={1.1} strokeDasharray="2 2" points={makePts(rms_y_mm)} />
+        <polyline fill="none" stroke="#2383E2" strokeWidth={2.2} points={makePts(rms_total_mm)} />
+
+        {recommended_hz !== null && (
+          <line
+            x1={toX(recommended_hz)}
+            y1={padT}
+            x2={toX(recommended_hz)}
+            y2={padT + plotH}
+            stroke="#0F7B6C"
+            strokeWidth={1.6}
+            strokeDasharray="4 2"
+          />
+        )}
+
+        {activeCutoffHz >= xMin && activeCutoffHz <= xMax && (
+          <line
+            x1={toX(activeCutoffHz)}
+            y1={padT}
+            x2={toX(activeCutoffHz)}
+            y2={padT + plotH}
+            stroke="#D44C47"
+            strokeWidth={1.5}
+          />
+        )}
+
+        {cutoffs_hz.map((f, i) => (
+          <circle
+            key={f}
+            cx={toX(f)}
+            cy={toY(rms_total_mm[i])}
+            r={3.2}
+            fill={f === recommended_hz ? "#0F7B6C" : "#2383E2"}
+            style={{ cursor: "pointer" }}
+            onClick={() => onApplyCutoff(f)}
+          >
+            <title>{`${f} Hz: ${rms_total_mm[i].toFixed(2)} mm`}</title>
+          </circle>
+        ))}
+      </svg>
+    </div>
+  );
+};
+
 export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
   videos,
   activeVideoDir,
@@ -382,12 +515,14 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
   normPath,
   config,
   onConfigChange,
+  skeletonMeta,
   onBackStep,
   onNextStep,
 }) => {
   const enabledVideos = videos.filter((v) => v.enabled);
   const [presets, setPresets] = useState<PresetItem[]>([]);
   const [activePreset, setActivePreset] = useState("default");
+  const [targetPoint, setTargetPoint] = useState("mid_hip");
   const [preview, setPreview] = useState<SmoothingPreviewResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -410,7 +545,8 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
         const res = await window.pywebview!.api.preview_smoothing(
           activeVideoDir,
           normPath.trim(),
-          config
+          config,
+          targetPoint
         );
         if (!cancelled) {
           setPreview(res);
@@ -433,7 +569,7 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [activeVideoDir, normPath, config]);
+  }, [activeVideoDir, normPath, config, targetPoint]);
 
   const updateSmooth = (patch: Partial<SmoothingConfig>) =>
     onConfigChange({
@@ -441,19 +577,69 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
       smoothing: { ...config.smoothing, ...patch },
     });
 
-  const compKey = (c: SmoothingConfig) =>
-    `${c.method}_${c.cutoff_hz}_${c.window_ms}`;
+  const updateGroupCutoff = (grp: "trunk" | "mid" | "distal", hz: number) =>
+    updateSmooth({
+      group_cutoffs_hz: {
+        ...config.smoothing.group_cutoffs_hz,
+        [grp]: Math.max(0.5, hz),
+      },
+    });
 
-  const isCompChecked = (cand: SmoothingConfig) => {
-    const tk = compKey(cand);
-    return config.svg.comparison_filters.some((c) => compKey(c) === tk);
+  const compKey = (c: SmoothingConfig) =>
+    `${c.method}_${c.cutoff_hz}_${c.window_ms}_${c.order}_${Boolean(c.winter_correction)}`;
+
+  const isHzChecked = (hz: number) =>
+    config.svg.comparison_filters.some(
+      (c) => c.method === "butterworth" && Math.abs(c.cutoff_hz - hz) < 1e-6
+    );
+
+  const toggleHzComparison = (hz: number) => {
+    const exists = isHzChecked(hz);
+    const next = exists
+      ? config.svg.comparison_filters.filter(
+          (c) => !(c.method === "butterworth" && Math.abs(c.cutoff_hz - hz) < 1e-6)
+        )
+      : [
+          ...config.svg.comparison_filters,
+          {
+            ...makeBaseSmoothing(config.smoothing),
+            method: "butterworth" as const,
+            cutoff_hz: hz,
+          },
+        ];
+    onConfigChange({
+      ...config,
+      svg: { ...config.svg, comparison_filters: next },
+    });
   };
 
-  const toggleComparison = (cand: SmoothingConfig, checked: boolean) => {
-    const tk = compKey(cand);
+  const isOtherCompChecked = (
+    cand: Partial<SmoothingConfig> & { method: SmoothingConfig["method"] }
+  ) =>
+    config.svg.comparison_filters.some(
+      (c) =>
+        c.method === cand.method &&
+        (cand.window_ms === undefined || c.window_ms === cand.window_ms)
+    );
+
+  const toggleOtherComparison = (
+    cand: Partial<SmoothingConfig> & { method: SmoothingConfig["method"] },
+    checked: boolean
+  ) => {
+    const full: SmoothingConfig = {
+      ...makeBaseSmoothing(config.smoothing),
+      ...cand,
+    };
+    const tk = compKey(full);
     const next = checked
-      ? [...config.svg.comparison_filters.filter((c) => compKey(c) !== tk), cand]
-      : config.svg.comparison_filters.filter((c) => compKey(c) !== tk);
+      ? [...config.svg.comparison_filters.filter((c) => compKey(c) !== tk), full]
+      : config.svg.comparison_filters.filter(
+          (c) =>
+            !(
+              c.method === cand.method &&
+              (cand.window_ms === undefined || c.window_ms === cand.window_ms)
+            )
+        );
     onConfigChange({
       ...config,
       svg: { ...config.svg, comparison_filters: next },
@@ -498,6 +684,20 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
     setActivePreset("default");
   };
 
+  const pointOptions = useMemo(() => {
+    const base = [
+      { value: "mid_hip", label: "腰中点 (既定・体幹)" },
+      { value: "mid_shoulder", label: "肩中点 (体幹)" },
+      { value: "mid_ankle", label: "足首中点 (末端)" },
+    ];
+    if (!skeletonMeta) return base;
+    const kps = skeletonMeta.keypoint_names.map((name, i) => ({
+      value: name,
+      label: `${skeletonMeta.keypoint_names_ja[i]} (${name})`,
+    }));
+    return [...base, ...kps];
+  }, [skeletonMeta]);
+
   const sliceData = useMemo(() => {
     if (!preview) return null;
     const s = preview.trial_meta.active_start;
@@ -509,6 +709,7 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
       y_m: sliceArr(c.y_m),
       vx_mps: sliceArr(c.vx_mps),
       vy_mps: sliceArr(c.vy_mps),
+      metrics: c.metrics,
     });
     const times = sliceArr(preview.time_axis_sec);
     const frames = sliceArr(preview.frames);
@@ -523,10 +724,13 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
 
   const cursorLocalIdx = sliceData ? sliceData.frames.indexOf(cursorFrame) : -1;
   const currentTime = preview?.time_axis_sec[cursorFrame] ?? 0;
+  const usesCutoffHz =
+    config.smoothing.method === "butterworth" ||
+    config.smoothing.method === "weighted_whittaker";
 
   return (
     <div className="step2-grid">
-      {/* Left Sidebar: Representative Video + Smoothing Preset + Modular Controls */}
+      {/* Left Sidebar */}
       <aside className="sidebar-pane">
         {enabledVideos.length >= 2 && (
           <div className="section-block">
@@ -543,23 +747,86 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
                 </option>
               ))}
             </select>
-            <div className="field-label">
-              ここで調整した平滑化設定が全 {enabledVideos.length} 動画へ一括適用されます。
-            </div>
           </div>
         )}
+
+        <div className="section-block">
+          <h3 className="section-title">プレビュー対象部位</h3>
+          <select
+            className="select-box"
+            value={targetPoint}
+            onChange={(e) => setTargetPoint(e.target.value)}
+          >
+            {pointOptions.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </div>
 
         <PresetSelector
           title="平滑化プリセット"
           presets={presets}
           activePreset={activePreset}
-          placeholder="例: 踏切-12Hz"
+          placeholder="例: 空中-8Hz"
           onSelect={(n) => void handleSelectPreset(n)}
           onSave={handleSavePreset}
           onDelete={handleDeletePreset}
         />
 
-        {/* Modular Smoothing Controls (kept cleanly decoupled for Phase 2 extension) */}
+        {/* Pre-filter: Hampel spike removal */}
+        <div className="section-block">
+          <h3 className="section-title">前段スパイク除去 (Hampel)</h3>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={config.smoothing.hampel_enabled}
+              onChange={(e) =>
+                updateSmooth({ hampel_enabled: e.target.checked })
+              }
+            />
+            突発スパイクを中央値で除去する
+          </label>
+          {config.smoothing.hampel_enabled && (
+            <div className="two-col">
+              <div className="field-row">
+                <span className="field-label">窓幅 [ms]</span>
+                <input
+                  type="number"
+                  step="5"
+                  min={10}
+                  max={150}
+                  className="input-text num"
+                  value={config.smoothing.hampel_window_ms}
+                  onChange={(e) =>
+                    updateSmooth({
+                      hampel_window_ms: Math.max(10, Number(e.target.value) || 35),
+                    })
+                  }
+                />
+              </div>
+              <div className="field-row">
+                <span className="field-label">閾値 (σ倍率)</span>
+                <input
+                  type="number"
+                  step="0.5"
+                  min={1.5}
+                  max={8}
+                  className="input-text num"
+                  value={config.smoothing.hampel_n_sigma}
+                  onChange={(e) =>
+                    updateSmooth({
+                      hampel_n_sigma: Math.max(1.5, Number(e.target.value) || 3.0),
+                    })
+                  }
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Main Smoothing Filter */}
         <div className="section-block">
           <h3 className="section-title">主フィルタ設定</h3>
           <div className="field-row">
@@ -573,7 +840,8 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
                 })
               }
             >
-              <option value="butterworth">Butterworth ゼロ位相</option>
+              <option value="butterworth">Butterworth ゼロ位相 (Winter準拠)</option>
+              <option value="weighted_whittaker">信頼度重み付き平滑化 (Whittaker)</option>
               <option value="savgol">Savitzky-Golay</option>
               <option value="moving_average">単純移動平均</option>
               <option value="none">平滑化なし (生データ)</option>
@@ -581,39 +849,116 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
           </div>
 
           {config.smoothing.method === "butterworth" && (
-            <div className="two-col">
+            <>
               <div className="field-row">
-                <span className="field-label">カットオフ [Hz]</span>
-                <input
-                  type="number"
-                  step="0.5"
-                  min={0.5}
-                  max={60}
-                  className="input-text num"
-                  value={config.smoothing.cutoff_hz}
-                  onChange={(e) =>
-                    updateSmooth({
-                      cutoff_hz: Math.max(0.5, Number(e.target.value) || 12),
-                    })
-                  }
-                />
-              </div>
-              <div className="field-row">
-                <span className="field-label">次数 (order)</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={6}
-                  className="input-text num"
+                <span className="field-label">実効次数（往復後）</span>
+                <select
+                  className="select-box"
                   value={config.smoothing.order}
                   onChange={(e) =>
-                    updateSmooth({
-                      order: Math.max(1, Number(e.target.value) || 4),
-                    })
+                    updateSmooth({ order: Number(e.target.value) || 4 })
+                  }
+                >
+                  <option value={2}>2次 (1次×往復)</option>
+                  <option value={4}>4次 [標準] (2次×往復)</option>
+                  <option value={6}>6次 (3次×往復)</option>
+                  <option value={8}>8次 (4次×往復)</option>
+                </select>
+              </div>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={config.smoothing.winter_correction}
+                  onChange={(e) =>
+                    updateSmooth({ winter_correction: e.target.checked })
                   }
                 />
-              </div>
-            </div>
+                Winter 往復カットオフ補正を適用
+              </label>
+            </>
+          )}
+
+          {usesCutoffHz && (
+            <>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={config.smoothing.use_body_group_cutoffs}
+                  onChange={(e) =>
+                    updateSmooth({ use_body_group_cutoffs: e.target.checked })
+                  }
+                />
+                部位グループ別に周波数を分ける
+              </label>
+
+              {!config.smoothing.use_body_group_cutoffs ? (
+                <div className="field-row">
+                  <span className="field-label">
+                    {config.smoothing.method === "weighted_whittaker"
+                      ? "等価カットオフ [Hz]"
+                      : "カットオフ [Hz]"}
+                  </span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={0.5}
+                    max={60}
+                    className="input-text num"
+                    value={config.smoothing.cutoff_hz}
+                    onChange={(e) =>
+                      updateSmooth({
+                        cutoff_hz: Math.max(0.5, Number(e.target.value) || 12),
+                      })
+                    }
+                  />
+                </div>
+              ) : (
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
+                  <div className="field-row">
+                    <span className="field-label">体幹・腰</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0.5}
+                      max={60}
+                      className="input-text num"
+                      value={config.smoothing.group_cutoffs_hz.trunk}
+                      onChange={(e) =>
+                        updateGroupCutoff("trunk", Number(e.target.value) || 8)
+                      }
+                    />
+                  </div>
+                  <div className="field-row">
+                    <span className="field-label">膝・肘</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0.5}
+                      max={60}
+                      className="input-text num"
+                      value={config.smoothing.group_cutoffs_hz.mid}
+                      onChange={(e) =>
+                        updateGroupCutoff("mid", Number(e.target.value) || 10)
+                      }
+                    />
+                  </div>
+                  <div className="field-row">
+                    <span className="field-label">足首・手首</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0.5}
+                      max={60}
+                      className="input-text num"
+                      value={config.smoothing.group_cutoffs_hz.distal}
+                      onChange={(e) =>
+                        updateGroupCutoff("distal", Number(e.target.value) || 12)
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+            </>
           )}
 
           {(config.smoothing.method === "savgol" ||
@@ -672,8 +1017,9 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
           </div>
         </div>
 
+        {/* Comparison Filters */}
         <div className="section-block">
-          <h3 className="section-title">波形比較</h3>
+          <h3 className="section-title">波形比較（ワンクリック重ね表示）</h3>
           <label className="checkbox-row">
             <input
               type="checkbox"
@@ -687,12 +1033,32 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
             />
             生データを重ね表示
           </label>
-          {COMP_CANDIDATES.map((cand) => (
+
+          <div className="field-row">
+            <span className="field-label">Butterworth 周波数比較</span>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+              {QUICK_HZ_LIST.map((hz) => {
+                const active = isHzChecked(hz);
+                return (
+                  <button
+                    key={hz}
+                    type="button"
+                    className={`btn btn-sm num ${active ? "btn-primary" : ""}`}
+                    onClick={() => toggleHzComparison(hz)}
+                  >
+                    {hz} Hz
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {COMP_OTHER_CANDIDATES.map((cand) => (
             <label key={cand.id} className="checkbox-row">
               <input
                 type="checkbox"
-                checked={isCompChecked(cand.cfg)}
-                onChange={(e) => toggleComparison(cand.cfg, e.target.checked)}
+                checked={isOtherCompChecked(cand.cfg)}
+                onChange={(e) => toggleOtherComparison(cand.cfg, e.target.checked)}
               />
               {cand.label}
             </label>
@@ -713,7 +1079,7 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
         </div>
       </aside>
 
-      {/* Main Preview Canvas: Mid-Hip 3-Chart Comparison */}
+      {/* Main Preview Canvas */}
       <main className="main-canvas">
         <div
           style={{
@@ -725,10 +1091,10 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
         >
           <div>
             <h2 className="page-title" style={{ fontSize: 17 }}>
-              腰中点（Mid-Hip）平滑化プレビュー
+              {preview?.target_label_ja || "腰中点"} 平滑化プレビュー
             </h2>
             <div className="field-label">
-              腰中点の位置軌跡と水平・鉛直速度を見比べながら、ノイズ除去とピーク保持のバランスを確認します。
+              位置軌跡と水平・鉛直速度・残差解析を見比べながら最適な平滑化条件を確認します。
             </div>
           </div>
           {preview && (
@@ -741,7 +1107,6 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
 
         {error && <div className="error-box">{error}</div>}
 
-        {/* Shared Legend & Cursor Readout */}
         {sliceData && (
           <>
             <div className="legend-bar">
@@ -754,7 +1119,10 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
                   {sliceData.raw.label}
                 </span>
               )}
-              <span className="legend-item" style={{ fontWeight: 600, color: "var(--ink-primary)" }}>
+              <span
+                className="legend-item"
+                style={{ fontWeight: 600, color: "var(--ink-primary)" }}
+              >
                 <span
                   className="legend-swatch"
                   style={{ background: "#2383E2", height: 3 }}
@@ -790,11 +1158,9 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
 
             <div className="midhip-charts-stack">
               <MidHipChart
-                title="1. 腰中点 軌跡（X - Y）"
+                title={`1. ${preview?.target_label_ja || "腰中点"} 軌跡（X - Y）`}
                 xUnit="m"
                 yUnit="m"
-                xLabel="水平位置 X"
-                yLabel="高さ Y"
                 rawX={sliceData.raw.x_m}
                 rawY={sliceData.raw.y_m}
                 primaryX={sliceData.primary.x_m}
@@ -813,11 +1179,9 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
               />
 
               <MidHipChart
-                title="2. 腰中点 水平速度（Vx）"
+                title={`2. ${preview?.target_label_ja || "腰中点"} 水平速度（Vx）`}
                 xUnit="s"
                 yUnit="m/s"
-                xLabel="時間"
-                yLabel="Vx"
                 rawX={sliceData.times}
                 rawY={sliceData.raw.vx_mps}
                 primaryX={sliceData.times}
@@ -836,11 +1200,9 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
               />
 
               <MidHipChart
-                title="3. 腰中点 鉛直速度（Vy）"
+                title={`3. ${preview?.target_label_ja || "腰中点"} 鉛直速度（Vy）`}
                 xUnit="s"
                 yUnit="m/s"
-                xLabel="時間"
-                yLabel="Vy"
                 rawX={sliceData.times}
                 rawY={sliceData.raw.vy_mps}
                 primaryX={sliceData.times}
@@ -858,6 +1220,83 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
                 onCursorFrameChange={setCursorFrame}
               />
             </div>
+
+            {/* Quantitative Comparison Mini-Table */}
+            <div className="notion-card" style={{ padding: "12px 14px" }}>
+              <h3 className="notion-card-title">定量比較ミニ表（仮）</h3>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>条件</th>
+                    <th className="num">位置残差 RMS [mm]</th>
+                    <th className="num">最大 |Vx| [m/s]</th>
+                    <th className="num">最大 |Vy| [m/s]</th>
+                    <th className="num">加速度ジッター</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[
+                    { tag: "生", curve: sliceData.raw, isPrimary: false },
+                    { tag: "主", curve: sliceData.primary, isPrimary: true },
+                    ...sliceData.comparisons.map((c) => ({
+                      tag: "比較",
+                      curve: c,
+                      isPrimary: false,
+                    })),
+                  ].map((row, idx) => {
+                    const m = row.curve.metrics;
+                    return (
+                      <tr
+                        key={`${row.tag}-${row.curve.label}-${idx}`}
+                        style={
+                          row.isPrimary
+                            ? { background: "var(--signal-tint)", fontWeight: 600 }
+                            : undefined
+                        }
+                      >
+                        <td>
+                          [{row.tag}] {row.curve.label}
+                        </td>
+                        <td className="num">
+                          {m?.pos_rms_mm !== null && m?.pos_rms_mm !== undefined
+                            ? m.pos_rms_mm.toFixed(2)
+                            : "-"}
+                        </td>
+                        <td className="num">
+                          {m?.vx_max_mps !== null && m?.vx_max_mps !== undefined
+                            ? m.vx_max_mps.toFixed(2)
+                            : "-"}
+                        </td>
+                        <td className="num">
+                          {m?.vy_max_mps !== null && m?.vy_max_mps !== undefined
+                            ? m.vy_max_mps.toFixed(2)
+                            : "-"}
+                        </td>
+                        <td className="num">
+                          {m?.acc_jitter !== null && m?.acc_jitter !== undefined
+                            ? m.acc_jitter.toFixed(1)
+                            : "-"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Provisional Winter Residual Analysis Chart */}
+            {preview?.residual_analysis && (
+              <WinterResidualChart
+                residual={preview.residual_analysis}
+                activeCutoffHz={config.smoothing.cutoff_hz}
+                onApplyCutoff={(hz) =>
+                  updateSmooth({
+                    use_body_group_cutoffs: false,
+                    cutoff_hz: hz,
+                  })
+                }
+              />
+            )}
           </>
         )}
       </main>
