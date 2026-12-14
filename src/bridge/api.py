@@ -385,6 +385,25 @@ class WorkbenchBridge:
         out = export_unified_norm_npz(calib_npz_path or None, homo_npy_path, output_npz_path)
         return {"ok": True, "output_path": str(out)}
 
+    # ---- Long Jump Event Detection ----
+
+    def detect_long_jump_events(
+        self,
+        pose_dir: str,
+        norm_path: str,
+        config_dict: dict[str, Any],
+        camera_role: str | None = None,
+        step_method: str = "ankle_y_min",
+    ) -> dict[str, Any]:
+        cfg = PipelineConfig.from_dict(config_dict)
+        role_val: Any = (
+            camera_role if camera_role in ("approach", "takeoff", "flight") else None
+        )
+        ann = self._pipeline.detect_long_jump_events(
+            pose_dir, norm_path, cfg, camera_role=role_val, step_method=step_method
+        )
+        return _sanitize(ann.to_dict())
+
     # ---- Single-trial analysis & export ----
 
     def analyze_trial(
@@ -392,9 +411,10 @@ class WorkbenchBridge:
         pose_dir: str,
         norm_path: str,
         config_dict: dict[str, Any],
+        annotations: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         cfg = PipelineConfig.from_dict(config_dict)
-        output = self._pipeline.run_trial(pose_dir, norm_path, cfg)
+        output = self._pipeline.run_trial(pose_dir, norm_path, cfg, annotations=annotations)
         return self._serialize_output(output)
 
     def export_trial(
@@ -403,9 +423,10 @@ class WorkbenchBridge:
         norm_path: str,
         config_dict: dict[str, Any],
         output_dir: str | None = None,
+        annotations: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         cfg = PipelineConfig.from_dict(config_dict)
-        output = self._pipeline.run_trial(pose_dir, norm_path, cfg)
+        output = self._pipeline.run_trial(pose_dir, norm_path, cfg, annotations=annotations)
         base_out = Path(output_dir) if output_dir else self.default_outputs_dir
         sub_name = f"{output.trial.camera_id}_{output.trial.trial_id}".strip("_") or output.trial.trial_id
         trial_out_dir = base_out / sub_name
@@ -515,6 +536,8 @@ class WorkbenchBridge:
             },
             "metrics": metrics_payload,
             "qc": self._serialize_qc(t.qc),
+            "annotations": output.annotations.to_dict() if output.annotations else None,
+            "long_jump": output.long_jump,
         }
         return _sanitize(payload)
 
@@ -583,10 +606,22 @@ class WorkbenchBridge:
         norm_path: str,
         config_dict: dict[str, Any],
         output_dir: str | None = None,
+        annotations_by_video: dict[str, dict[str, Any]] | None = None,
+        default_camera_role: str | None = None,
     ) -> dict[str, Any]:
         out_path = Path(output_dir) if output_dir else (self.default_outputs_dir / "batch_videos")
+        role_val: Any = (
+            default_camera_role
+            if default_camera_role in ("approach", "takeoff", "flight")
+            else None
+        )
         return self._launch_batch(
-            lambda **kw: self._pipeline.run_batch_dirs(pose_dirs=list(pose_dirs), **kw),
+            lambda **kw: self._pipeline.run_batch_dirs(
+                pose_dirs=list(pose_dirs),
+                annotations_by_video=annotations_by_video,
+                default_camera_role=role_val,
+                **kw,
+            ),
             norm_path,
             config_dict,
             out_path,

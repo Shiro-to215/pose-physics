@@ -6,6 +6,7 @@ import { TopBar, type WorkflowStep } from "./components/TopBar";
 import type {
   PipelineConfig,
   SkeletonMeta,
+  TrialAnnotations,
   VideoDescriptor,
 } from "./types/api";
 
@@ -29,6 +30,9 @@ export const App: React.FC = () => {
   const [normPath, setNormPath] = useState("");
   const [outputDir, setOutputDir] = useState("");
   const [resolveWarnings, setResolveWarnings] = useState<string[]>([]);
+  const [annotationsByVideo, setAnnotationsByVideo] = useState<
+    Record<string, TrialAnnotations>
+  >({});
 
   const [dragTarget, setDragTarget] = useState<"video" | "norm" | null>(null);
   const dropTargetRef = useRef<"video" | "norm" | null>(null);
@@ -249,6 +253,10 @@ export const App: React.FC = () => {
           config={config}
           onConfigChange={setConfig}
           skeletonMeta={skeletonMeta}
+          annotationsByVideo={annotationsByVideo}
+          onUpdateAnnotations={(poseDir, ann) =>
+            setAnnotationsByVideo((prev) => ({ ...prev, [poseDir]: ann }))
+          }
           onBackStep={() => setStep(2)}
         />
       )}

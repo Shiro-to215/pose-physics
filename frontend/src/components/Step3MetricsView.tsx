@@ -3,12 +3,16 @@ import type {
   AnalysisResponse,
   BatchRow,
   BatchStatus,
+  CameraRole,
   MetricSpec,
   PipelineConfig,
   PresetItem,
   SkeletonMeta,
+  TrialAnnotations,
   VideoDescriptor,
 } from "../types/api";
+import { ApproachStepChart } from "./ApproachStepChart";
+import { LongJumpPanel } from "./LongJumpPanel";
 import { MetricBuilderModal } from "./MetricBuilderModal";
 import { PresetSelector } from "./PresetSelector";
 import { QcPanel } from "./QcPanel";
@@ -25,8 +29,16 @@ interface Step3MetricsViewProps {
   config: PipelineConfig;
   onConfigChange: (next: PipelineConfig) => void;
   skeletonMeta: SkeletonMeta | null;
+  annotationsByVideo: Record<string, TrialAnnotations>;
+  onUpdateAnnotations: (poseDir: string, ann: TrialAnnotations) => void;
   onBackStep: () => void;
 }
+
+const ROLE_LABELS: Record<CameraRole, string> = {
+  approach: "助走",
+  takeoff: "踏切",
+  flight: "空中・着地",
+};
 
 export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
   videos,
@@ -38,17 +50,21 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
   config,
   onConfigChange,
   skeletonMeta,
+  annotationsByVideo,
+  onUpdateAnnotations,
   onBackStep,
 }) => {
   const enabledVideos = videos.filter((v) => v.enabled);
   const isMulti = enabledVideos.length >= 2;
 
   const [subView, setSubView] = useState<"individual" | "batch">("individual");
+  const [rightTab, setRightTab] = useState<"events" | "qc">("events");
   const [presets, setPresets] = useState<PresetItem[]>([]);
   const [activePreset, setActivePreset] = useState("default");
 
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [detecting, setDetecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cursorFrame, setCursorFrame] = useState(0);
   const [highlightedMetricId, setHighlightedMetricId] = useState<string | null>(
@@ -64,6 +80,9 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
   const [batchStatus, setBatchStatus] = useState<BatchStatus | null>(null);
   const [batchStartError, setBatchStartError] = useState<string | null>(null);
 
+  const activeAnn: TrialAnnotations | null =
+    annotationsByVideo[activeVideoDir] ?? analysis?.annotations ?? null;
+
   useEffect(() => {
     window.pywebview?.api
       .list_metrics_presets()
@@ -78,7 +97,12 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
   }, [isMulti, subView]);
 
   const runSingleAnalysis = useCallback(
-    async (pDir: string, nPath: string, cfg: PipelineConfig) => {
+    async (
+      pDir: string,
+      nPath: string,
+      cfg: PipelineConfig,
+      ann: TrialAnnotations | null
+    ) => {
       if (!window.pywebview?.api || !pDir.trim() || !nPath.trim()) return;
       setLoading(true);
       setError(null);
@@ -86,9 +110,13 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
         const res = await window.pywebview.api.analyze_trial(
           pDir.trim(),
           nPath.trim(),
-          cfg
+          cfg,
+          ann
         );
         setAnalysis(res);
+        if (!ann && res.annotations) {
+          onUpdateAnnotations(pDir, res.annotations);
+        }
         setCursorFrame((prev) => {
           const lo = res.trial_meta.active_start;
           const hi = Math.max(lo, res.trial_meta.active_end - 1);
@@ -101,16 +129,23 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
         setLoading(false);
       }
     },
-    []
+    [onUpdateAnnotations]
   );
+
+  const storedAnnForActive = annotationsByVideo[activeVideoDir] ?? null;
 
   useEffect(() => {
     if (subView !== "individual" || !activeVideoDir || !normPath.trim()) return;
     const timer = window.setTimeout(() => {
-      void runSingleAnalysis(activeVideoDir, normPath, config);
-    }, 160);
+      void runSingleAnalysis(
+        activeVideoDir,
+        normPath,
+        config,
+        storedAnnForActive
+      );
+    }, 140);
     return () => window.clearTimeout(timer);
-  }, [subView, activeVideoDir, normPath, config, runSingleAnalysis]);
+  }, [subView, activeVideoDir, normPath, config, storedAnnForActive, runSingleAnalysis]);
 
   useEffect(() => {
     if (!batchStatus?.running) return;
@@ -120,6 +155,50 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
     }, 350);
     return () => window.clearInterval(timer);
   }, [batchStatus?.running]);
+
+  const handleRoleChange = async (nextRole: CameraRole) => {
+    if (!window.pywebview?.api || !activeVideoDir || !normPath.trim()) return;
+    setDetecting(true);
+    try {
+      const detected = await window.pywebview.api.detect_long_jump_events(
+        activeVideoDir,
+        normPath.trim(),
+        config,
+        nextRole,
+        "ankle_y_min"
+      );
+      onUpdateAnnotations(activeVideoDir, {
+        ...detected,
+        crop_range: null,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDetecting(false);
+    }
+  };
+
+  const handleAutoDetect = async (stepMethod: "ankle_y_min" | "zeni") => {
+    if (!window.pywebview?.api || !activeVideoDir || !normPath.trim()) return;
+    setDetecting(true);
+    try {
+      const detected = await window.pywebview.api.detect_long_jump_events(
+        activeVideoDir,
+        normPath.trim(),
+        config,
+        activeAnn?.camera_role ?? null,
+        stepMethod
+      );
+      onUpdateAnnotations(activeVideoDir, {
+        ...detected,
+        crop_range: activeAnn?.crop_range ?? null,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDetecting(false);
+    }
+  };
 
   const handlePickOutput = async () => {
     const p = await window.pywebview?.api.pick_output_dir();
@@ -136,7 +215,8 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
         activeVideoDir,
         normPath,
         config,
-        outputDir || null
+        outputDir || null,
+        activeAnn
       );
       setExportMessage(
         `出力完了: ${res.output_dir} (SVG ${res.files.svgs.length}件, CSV ${res.files.csvs.length}件, config_used.json)`
@@ -159,7 +239,9 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
       enabledVideos.map((v) => v.pose_dir),
       normPath.trim(),
       config,
-      outputDir || null
+      outputDir || null,
+      annotationsByVideo,
+      activeAnn?.camera_role ?? null
     );
     if (res && !res.started) {
       setBatchStartError(res.reason || "一括処理を開始できませんでした。");
@@ -228,6 +310,11 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
     setHighlightedMetricId(spec.id);
   };
 
+  const setCropRange = (range: [number, number] | null) => {
+    if (!activeAnn) return;
+    onUpdateAnnotations(activeVideoDir, { ...activeAnn, crop_range: range });
+  };
+
   const activeIdx = enabledVideos.findIndex(
     (v) => v.pose_dir === activeVideoDir
   );
@@ -243,9 +330,145 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
       ? Math.round((batchStatus.done / batchStatus.total) * 100)
       : 0;
 
+  const lj = analysis?.long_jump ?? null;
+  const activeRole: CameraRole = activeAnn?.camera_role ?? "takeoff";
+  const evMap = new Map(
+    (activeAnn?.events ?? []).map((e) => [e.key, e.frame])
+  );
+
+  const renderLongJumpKpis = () => {
+    if (!lj) return null;
+    if (activeRole === "approach") {
+      const a = lj.approach_summary;
+      return (
+        <div className="kpi-grid">
+          <div className="kpi-card">
+            <span className="kpi-label">検出ステップ数</span>
+            <span className="kpi-val num">{a.step_count ?? 0} 歩</span>
+          </div>
+          <div className="kpi-card">
+            <span className="kpi-label">最高ステップ速度</span>
+            <span className="kpi-val num">
+              {a.peak_step_vx_mps !== null && a.peak_step_vx_mps !== undefined
+                ? `${a.peak_step_vx_mps.toFixed(2)} m/s`
+                : "-"}
+            </span>
+          </div>
+          <div className="kpi-card">
+            <span className="kpi-label">最終ステップ速度</span>
+            <span className="kpi-val num">
+              {a.final_step_vx_mps !== null && a.final_step_vx_mps !== undefined
+                ? `${a.final_step_vx_mps.toFixed(2)} m/s`
+                : "-"}
+            </span>
+          </div>
+          <div className="kpi-card">
+            <span className="kpi-label">平均歩幅</span>
+            <span className="kpi-val num">
+              {a.mean_step_length_m !== null && a.mean_step_length_m !== undefined
+                ? `${a.mean_step_length_m.toFixed(2)} m`
+                : "-"}
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    if (activeRole === "takeoff") {
+      const t = lj.takeoff_summary;
+      return (
+        <div className="kpi-grid">
+          <div className="kpi-card">
+            <span className="kpi-label">接地時間 ({t.takeoff_leg || "-"}脚)</span>
+            <span className="kpi-val num">
+              {t.contact_time_ms !== null && t.contact_time_ms !== undefined
+                ? `${t.contact_time_ms.toFixed(1)} ms`
+                : "-"}
+            </span>
+          </div>
+          <div className="kpi-card">
+            <span className="kpi-label">水平速度 Vx (TD → TO)</span>
+            <span className="kpi-val num">
+              {t.vx_td_mps !== null && t.vx_td_mps !== undefined && t.vx_to_mps !== null && t.vx_to_mps !== undefined
+                ? `${t.vx_td_mps.toFixed(2)} → ${t.vx_to_mps.toFixed(2)}`
+                : "-"}
+            </span>
+          </div>
+          <div className="kpi-card">
+            <span className="kpi-label">離地鉛直速度 Vy</span>
+            <span className="kpi-val num">
+              {t.vy_to_mps !== null && t.vy_to_mps !== undefined
+                ? `${t.vy_to_mps.toFixed(2)} m/s`
+                : "-"}
+            </span>
+          </div>
+          <div className="kpi-card">
+            <span className="kpi-label">投射角</span>
+            <span className="kpi-val num">
+              {t.takeoff_angle_deg !== null && t.takeoff_angle_deg !== undefined
+                ? `${t.takeoff_angle_deg.toFixed(1)}°`
+                : "-"}
+            </span>
+          </div>
+          <div className="kpi-card">
+            <span className="kpi-label">踏切膝角 (TD / 最小 / TO)</span>
+            <span className="kpi-val num">
+              {t.knee_angle_td_deg !== null &&
+              t.knee_angle_td_deg !== undefined &&
+              t.knee_angle_min_deg !== null &&
+              t.knee_angle_min_deg !== undefined &&
+              t.knee_angle_to_deg !== null &&
+              t.knee_angle_to_deg !== undefined
+                ? `${t.knee_angle_td_deg.toFixed(0)}/${t.knee_angle_min_deg.toFixed(0)}/${t.knee_angle_to_deg.toFixed(0)}°`
+                : "-"}
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    const fl = lj.flight_summary;
+    return (
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <span className="kpi-label">最高到達点 (腰Y)</span>
+          <span className="kpi-val num">
+            {fl.apex_height_m !== null && fl.apex_height_m !== undefined
+              ? `${fl.apex_height_m.toFixed(3)} m`
+              : "-"}
+          </span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">滞空時間</span>
+          <span className="kpi-val num">
+            {fl.flight_time_s !== null && fl.flight_time_s !== undefined
+              ? `${fl.flight_time_s.toFixed(3)} s`
+              : "-"}
+          </span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">着地リーチ (踵−腰X)</span>
+          <span className="kpi-val num">
+            {fl.landing_reach_m !== null && fl.landing_reach_m !== undefined
+              ? `${fl.landing_reach_m.toFixed(2)} m`
+              : "-"}
+          </span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">着地時 膝角</span>
+          <span className="kpi-val num">
+            {fl.landing_knee_angle_deg !== null && fl.landing_knee_angle_deg !== undefined
+              ? `${fl.landing_knee_angle_deg.toFixed(1)}°`
+              : "-"}
+          </span>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="step3-shell">
-      {/* Sub-header: View Toggle + Video Selector + Output Dir + Primary Export */}
+      {/* Sub-header */}
       <div className="sub-header">
         <div className="sub-header-group">
           {isMulti && (
@@ -314,6 +537,22 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
               </span>
             )
           )}
+
+          {subView === "individual" && (
+            <div className="input-with-btn">
+              <span className="field-label">種別:</span>
+              <select
+                className="select-box-inline"
+                value={activeRole}
+                disabled={detecting}
+                onChange={(e) => void handleRoleChange(e.target.value as CameraRole)}
+              >
+                <option value="approach">助走</option>
+                <option value="takeoff">踏切</option>
+                <option value="flight">空中・着地</option>
+              </select>
+            </div>
+          )}
         </div>
 
         <div className="sub-header-group">
@@ -355,7 +594,7 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
 
       {subView === "individual" ? (
         <div className="workbench-grid">
-          {/* Left Sidebar: Metrics Preset + Metrics List + SVG Options */}
+          {/* Left Sidebar */}
           <aside className="sidebar-pane">
             <PresetSelector
               title="物理量プリセット"
@@ -440,6 +679,106 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
                 ))}
               </div>
             </div>
+
+            {/* Event Crop Range */}
+            {activeAnn && analysis && (
+              <div className="section-block">
+                <h3 className="section-title">表示・SVG 切り出し範囲</h3>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${
+                      activeAnn.crop_range === null ? "btn-primary" : ""
+                    }`}
+                    onClick={() => setCropRange(null)}
+                  >
+                    全体
+                  </button>
+                  {evMap.has("td") && evMap.has("to") && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        setCropRange([
+                          Math.max(0, evMap.get("td")! - 15),
+                          Math.min(
+                            analysis.trial_meta.total_frames - 1,
+                            evMap.get("to")! + 15
+                          ),
+                        ])
+                      }
+                    >
+                      TD〜TO周辺
+                    </button>
+                  )}
+                  {evMap.has("pre_2") && evMap.has("to") && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        setCropRange([evMap.get("pre_2")!, evMap.get("to")!])
+                      }
+                    >
+                      2歩前〜TO
+                    </button>
+                  )}
+                  {evMap.has("to") && evMap.has("landing") && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        setCropRange([evMap.get("to")!, evMap.get("landing")!])
+                      }
+                    >
+                      TO〜着地
+                    </button>
+                  )}
+                </div>
+
+                <div className="two-col">
+                  <div className="field-row">
+                    <span className="field-label">開始F</span>
+                    <input
+                      type="number"
+                      className="input-text num"
+                      value={
+                        activeAnn.crop_range
+                          ? activeAnn.crop_range[0]
+                          : analysis.trial_meta.active_start
+                      }
+                      min={0}
+                      onChange={(e) => {
+                        const s = Math.max(0, Number(e.target.value) || 0);
+                        const eVal = activeAnn.crop_range
+                          ? activeAnn.crop_range[1]
+                          : Math.max(s + 1, analysis.trial_meta.active_end - 1);
+                        setCropRange([s, Math.max(s + 1, eVal)]);
+                      }}
+                    />
+                  </div>
+                  <div className="field-row">
+                    <span className="field-label">終了F</span>
+                    <input
+                      type="number"
+                      className="input-text num"
+                      value={
+                        activeAnn.crop_range
+                          ? activeAnn.crop_range[1]
+                          : Math.max(0, analysis.trial_meta.active_end - 1)
+                      }
+                      min={1}
+                      onChange={(e) => {
+                        const eVal = Math.max(1, Number(e.target.value) || 1);
+                        const sVal = activeAnn.crop_range
+                          ? activeAnn.crop_range[0]
+                          : analysis.trial_meta.active_start;
+                        setCropRange([Math.min(sVal, eVal - 1), eVal]);
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="section-block">
               <h3 className="section-title">SVG 出力設定</h3>
@@ -530,7 +869,7 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
             </div>
           </aside>
 
-          {/* Center: Waveforms */}
+          {/* Center: Long Jump KPI + Approach Step Chart + Waveforms */}
           <main className="center-pane">
             {exportMessage && (
               <div className="toast-banner">
@@ -545,6 +884,15 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
               </div>
             )}
 
+            {renderLongJumpKpis()}
+
+            {lj && lj.step_rows.length > 0 && (
+              <ApproachStepChart
+                rows={lj.step_rows}
+                onJumpToFrame={setCursorFrame}
+              />
+            )}
+
             <WaveformPanel
               analysis={analysis}
               loading={loading}
@@ -554,10 +902,11 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
               highlightedMetricId={highlightedMetric?.spec_id ?? null}
               onSelectHighlight={setHighlightedMetricId}
               svgConfig={config.svg}
+              annotations={activeAnn}
             />
           </main>
 
-          {/* Right: Stick Figure Playback + QC */}
+          {/* Right: Stick Figure Playback + Event/QC Tabs */}
           <aside className="right-pane">
             <StickFigureStage
               analysis={analysis}
@@ -566,7 +915,43 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
               onCursorFrameChange={setCursorFrame}
               highlightedMetric={highlightedMetric}
             />
-            <QcPanel qc={analysis?.qc ?? null} />
+
+            <div className="mode-tabs" style={{ width: "100%" }}>
+              <button
+                type="button"
+                style={{ flex: 1 }}
+                className={`mode-tab ${rightTab === "events" ? "active" : ""}`}
+                onClick={() => setRightTab("events")}
+              >
+                イベント・ステップ
+              </button>
+              <button
+                type="button"
+                style={{ flex: 1 }}
+                className={`mode-tab ${rightTab === "qc" ? "active" : ""}`}
+                onClick={() => setRightTab("qc")}
+              >
+                品質診断 (QC)
+              </button>
+            </div>
+
+            {rightTab === "events" && activeAnn ? (
+              <LongJumpPanel
+                annotations={activeAnn}
+                longJump={lj}
+                metrics={analysis?.metrics ?? []}
+                cursorFrame={cursorFrame}
+                totalFrames={analysis?.trial_meta.total_frames ?? 0}
+                detecting={detecting}
+                onAutoDetect={handleAutoDetect}
+                onChangeAnnotations={(next) =>
+                  onUpdateAnnotations(activeVideoDir, next)
+                }
+                onJumpToFrame={setCursorFrame}
+              />
+            ) : (
+              <QcPanel qc={analysis?.qc ?? null} />
+            )}
           </aside>
         </div>
       ) : (
@@ -581,7 +966,8 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
                   </h2>
                   <div className="field-label">
                     適用フィルタ: {config.smoothing.method} (
-                    {config.smoothing.method === "butterworth"
+                    {config.smoothing.method === "butterworth" ||
+                    config.smoothing.method === "weighted_whittaker"
                       ? `${config.smoothing.cutoff_hz} Hz`
                       : `${config.smoothing.window_ms} ms`}
                     ) ・ 有効物理量{" "}
@@ -639,23 +1025,22 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
               <div className="notion-card">
                 <div className="notion-card-header">
                   <h3 className="notion-card-title">
-                    動画別 QC・解析サマリー ({batchStatus.rows.length} 件)
+                    動画別 走り幅跳び・QCサマリー ({batchStatus.rows.length} 件)
                   </h3>
                   <span className="field-label">
-                    行をクリックすると「個別確認」で波形とスティックフィギュアを再生できます
+                    行をクリックすると「個別確認」で波形とイベント微調整を行えます
                   </span>
                 </div>
                 <table className="data-table">
                   <thead>
                     <tr>
                       <th>ID</th>
-                      <th className="num">有効F</th>
+                      <th>種別</th>
+                      <th className="num">歩数 / 接地</th>
+                      <th className="num">最高Vx / 離地Vx</th>
+                      <th className="num">投射角 / 最高点</th>
                       <th className="num">補間率</th>
-                      <th className="num">ジャンプ除外</th>
-                      <th className="num">端除外</th>
-                      <th className="num">左下腿CV</th>
                       <th>状態</th>
-                      <th>警告・エラー</th>
                       <th>操作</th>
                     </tr>
                   </thead>
@@ -673,6 +1058,33 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
                           : r.status === "warn"
                           ? "要確認"
                           : "エラー";
+                      const roleJa =
+                        r.lj_role && r.lj_role in ROLE_LABELS
+                          ? ROLE_LABELS[r.lj_role as CameraRole]
+                          : "-";
+                      const col3 =
+                        r.lj_role === "approach" && r.lj_step_count
+                          ? `${r.lj_step_count}歩`
+                          : r.lj_contact_time_ms !== null &&
+                            r.lj_contact_time_ms !== undefined
+                          ? `${r.lj_contact_time_ms.toFixed(1)} ms`
+                          : "-";
+                      const col4 =
+                        r.lj_role === "approach" && r.lj_peak_step_vx_mps
+                          ? `${r.lj_peak_step_vx_mps.toFixed(2)} m/s`
+                          : r.lj_vx_to_mps !== null &&
+                            r.lj_vx_to_mps !== undefined
+                          ? `${r.lj_vx_to_mps.toFixed(2)} m/s`
+                          : "-";
+                      const col5 =
+                        r.lj_takeoff_angle_deg !== null &&
+                        r.lj_takeoff_angle_deg !== undefined
+                          ? `${r.lj_takeoff_angle_deg.toFixed(1)}°`
+                          : r.lj_apex_height_m !== null &&
+                            r.lj_apex_height_m !== undefined
+                          ? `${r.lj_apex_height_m.toFixed(2)} m`
+                          : "-";
+
                       return (
                         <tr
                           key={`${r.trial_id}_${r.pose_dir}`}
@@ -685,27 +1097,19 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
                           <td className="num" style={{ fontWeight: 700 }}>
                             {r.trial_id}
                           </td>
-                          <td className="num">{r.active_frames ?? "-"}</td>
+                          <td>{roleJa}</td>
+                          <td className="num">{col3}</td>
+                          <td className="num">{col4}</td>
+                          <td className="num">{col5}</td>
                           <td className="num">
                             {r.interpolation_ratio_pct !== undefined
                               ? `${r.interpolation_ratio_pct.toFixed(1)}%`
-                              : "-"}
-                          </td>
-                          <td className="num">{r.jump_outlier_count ?? "-"}</td>
-                          <td className="num">{r.edge_excluded_count ?? "-"}</td>
-                          <td className="num">
-                            {r.seg_left_shank_cv_pct !== null &&
-                            r.seg_left_shank_cv_pct !== undefined
-                              ? `${r.seg_left_shank_cv_pct.toFixed(1)}%`
                               : "-"}
                           </td>
                           <td>
                             <span className={`qc-badge ${badgeClass}`}>
                               {badgeText}
                             </span>
-                          </td>
-                          <td style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
-                            {r.error || r.warnings || "-"}
                           </td>
                           <td>
                             <button

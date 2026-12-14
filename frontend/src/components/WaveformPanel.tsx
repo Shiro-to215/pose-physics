@@ -4,6 +4,7 @@ import type {
   MetricResultPayload,
   MetricSeriesPayload,
   SvgExportConfig,
+  TrialAnnotations,
 } from "../types/api";
 
 interface WaveformPanelProps {
@@ -15,6 +16,7 @@ interface WaveformPanelProps {
   highlightedMetricId: string | null;
   onSelectHighlight: (id: string) => void;
   svgConfig: SvgExportConfig;
+  annotations?: TrialAnnotations | null;
 }
 
 const SERIES_COLORS = ["#2383E2", "#D44C47", "#0F7B6C", "#6E56CF"];
@@ -72,6 +74,7 @@ interface SinglePlotSvgProps {
   showInterpStyle: boolean;
   highlighted: boolean;
   onClickPanel: () => void;
+  annotations?: TrialAnnotations | null;
 }
 
 const SinglePlotSvg: React.FC<SinglePlotSvgProps> = ({
@@ -84,12 +87,13 @@ const SinglePlotSvg: React.FC<SinglePlotSvgProps> = ({
   showInterpStyle,
   highlighted,
   onClickPanel,
+  annotations,
 }) => {
   const W = 740;
   const H = 205;
   const padL = 54;
   const padR = 16;
-  const padT = 14;
+  const padT = 20;
   const padB = 28;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
@@ -353,6 +357,65 @@ const SinglePlotSvg: React.FC<SinglePlotSvgProps> = ({
           );
         })}
 
+        {/* Event & step vertical markers */}
+        {annotations?.steps.map((st, idx) => {
+          const localIdx = frames.indexOf(st.frame);
+          if (localIdx < 0) return null;
+          const sx = toX(times[localIdx]);
+          return (
+            <g key={`st-${st.frame}-${idx}`}>
+              <line
+                x1={sx}
+                y1={padT}
+                x2={sx}
+                y2={padT + plotH}
+                stroke="#64748B"
+                strokeWidth={1.1}
+                strokeDasharray="2 3"
+              />
+              <text
+                x={sx}
+                y={padT - 5}
+                textAnchor="middle"
+                fontSize={9.5}
+                fill="#64748B"
+                className="num"
+              >
+                S{idx + 1}({st.foot})
+              </text>
+            </g>
+          );
+        })}
+
+        {annotations?.events.map((ev) => {
+          const localIdx = frames.indexOf(ev.frame);
+          if (localIdx < 0) return null;
+          const ex = toX(times[localIdx]);
+          return (
+            <g key={`ev-${ev.key}`}>
+              <line
+                x1={ex}
+                y1={padT}
+                x2={ex}
+                y2={padT + plotH}
+                stroke="#0F7B6C"
+                strokeWidth={1.5}
+                strokeDasharray="5 3"
+              />
+              <text
+                x={ex}
+                y={padT - 5}
+                textAnchor="middle"
+                fontSize={9.5}
+                fontWeight={700}
+                fill="#0F7B6C"
+              >
+                {ev.label}
+              </text>
+            </g>
+          );
+        })}
+
         {/* Active time cursor */}
         {cursorX !== null && (
           <line
@@ -378,6 +441,7 @@ export const WaveformPanel: React.FC<WaveformPanelProps> = ({
   highlightedMetricId,
   onSelectHighlight,
   svgConfig,
+  annotations,
 }) => {
   const [viewMode, setViewMode] = useState<"stacked" | "tabs">("stacked");
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -403,8 +467,16 @@ export const WaveformPanel: React.FC<WaveformPanelProps> = ({
     );
   }
 
-  const aStart = analysis.trial_meta.active_start;
-  const aEnd = analysis.trial_meta.active_end;
+  const totalLen = analysis.time_axis_sec.length;
+  let aStart = analysis.trial_meta.active_start;
+  let aEnd = analysis.trial_meta.active_end;
+  if (annotations?.crop_range) {
+    const [cs, ce] = annotations.crop_range;
+    const csClamped = Math.max(0, Math.min(totalLen - 1, cs));
+    const ceClamped = Math.max(csClamped + 1, Math.min(totalLen, ce + 1));
+    aStart = csClamped;
+    aEnd = ceClamped;
+  }
   const slTimes =
     aEnd > aStart
       ? analysis.time_axis_sec.slice(aStart, aEnd)
@@ -533,6 +605,7 @@ export const WaveformPanel: React.FC<WaveformPanelProps> = ({
             showInterpStyle={svgConfig.show_interpolated_style}
             highlighted={highlightedMetricId === m.spec_id}
             onClickPanel={() => onSelectHighlight(m.spec_id)}
+            annotations={annotations}
           />
         ))
       )}

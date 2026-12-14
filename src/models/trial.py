@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from src.models.config import PipelineConfig
+from src.models.config import PipelineConfig, TrialAnnotations
 
 QcStatus = Literal["ok", "warn", "error"]
 
@@ -133,3 +133,5 @@ class PipelineOutput:
     metrics: dict[str, MetricResult]
     config: PipelineConfig
     comparison_trajectories: dict[str, np.ndarray] = field(default_factory=dict)
+    annotations: TrialAnnotations | None = None
+    long_jump: dict[str, Any] | None = None

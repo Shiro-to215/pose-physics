@@ -11,6 +11,83 @@ export type DiffMethod = "central" | "savgol";
 export type SvgLayout = "individual" | "stacked" | "both";
 export type SvgStylePreset = "poster" | "paper";
 export type SvgFontType = "none" | "path";
+export type CameraRole = "approach" | "takeoff" | "flight";
+
+export interface LongJumpEvent {
+  key: string;
+  label: string;
+  frame: number;
+}
+
+export interface StepContact {
+  frame: number;
+  foot: "L" | "R";
+}
+
+export interface TrialAnnotations {
+  camera_role: CameraRole;
+  events: LongJumpEvent[];
+  steps: StepContact[];
+  crop_range: [number, number] | null;
+}
+
+export interface ApproachStepRow {
+  step_index: number;
+  foot: "L" | "R";
+  start_frame: number;
+  end_frame: number;
+  start_time_sec: number;
+  end_time_sec: number;
+  duration_s: number;
+  step_length_m: number | null;
+  vx_mean_mps: number | null;
+  vx_max_mps: number | null;
+  vx_at_contact_mps: number | null;
+  delta_vx_mps: number | null;
+}
+
+export interface EventSnapshotRow {
+  key: string;
+  label: string;
+  frame: number;
+  time_sec: number;
+  values: Record<string, number | null>;
+}
+
+export interface LongJumpAnalysisPayload {
+  camera_role: CameraRole;
+  approach_summary: {
+    step_count?: number;
+    peak_step_vx_mps?: number | null;
+    final_step_vx_mps?: number | null;
+    mean_step_length_m?: number | null;
+  };
+  step_rows: ApproachStepRow[];
+  takeoff_summary: {
+    contact_time_ms?: number | null;
+    takeoff_leg?: string;
+    vx_td_mps?: number | null;
+    vx_to_mps?: number | null;
+    delta_vx_mps?: number | null;
+    vy_td_mps?: number | null;
+    vy_to_mps?: number | null;
+    delta_vy_mps?: number | null;
+    takeoff_angle_deg?: number | null;
+    knee_angle_td_deg?: number | null;
+    knee_angle_min_deg?: number | null;
+    knee_angle_to_deg?: number | null;
+    trunk_lean_td_deg?: number | null;
+    trunk_lean_to_deg?: number | null;
+  };
+  flight_summary: {
+    flight_time_s?: number | null;
+    apex_height_m?: number | null;
+    landing_knee_angle_deg?: number | null;
+    landing_reach_m?: number | null;
+    landing_trunk_lean_deg?: number | null;
+  };
+  event_snapshots: EventSnapshotRow[];
+}
 
 export interface PreprocessConfig {
   min_score: number;
@@ -253,6 +330,8 @@ export interface AnalysisResponse {
   };
   metrics: MetricResultPayload[];
   qc: QualityReport | null;
+  annotations?: TrialAnnotations | null;
+  long_jump?: LongJumpAnalysisPayload | null;
 }
 
 export interface ExportResponse {
@@ -282,6 +361,18 @@ export interface BatchRow {
   warnings?: string;
   svg_count?: number;
   error?: string;
+  lj_role?: string;
+  lj_step_count?: number | null;
+  lj_peak_step_vx_mps?: number | null;
+  lj_final_step_vx_mps?: number | null;
+  lj_contact_time_ms?: number | null;
+  lj_vx_td_mps?: number | null;
+  lj_vx_to_mps?: number | null;
+  lj_vy_to_mps?: number | null;
+  lj_takeoff_angle_deg?: number | null;
+  lj_apex_height_m?: number | null;
+  lj_flight_time_s?: number | null;
+  lj_landing_reach_m?: number | null;
   [key: string]: unknown;
 }
 
@@ -339,16 +430,25 @@ export interface PywebviewApi {
     homoPath: string,
     outPath: string
   ): Promise<{ ok: boolean; output_path: string }>;
+  detect_long_jump_events(
+    poseDir: string,
+    normPath: string,
+    config: PipelineConfig,
+    cameraRole?: CameraRole | null,
+    stepMethod?: "ankle_y_min" | "zeni"
+  ): Promise<TrialAnnotations>;
   analyze_trial(
     poseDir: string,
     normPath: string,
-    config: PipelineConfig
+    config: PipelineConfig,
+    annotations?: TrialAnnotations | null
   ): Promise<AnalysisResponse>;
   export_trial(
     poseDir: string,
     normPath: string,
     config: PipelineConfig,
-    outputDir: string | null
+    outputDir: string | null,
+    annotations?: TrialAnnotations | null
   ): Promise<ExportResponse>;
   start_batch(
     batchRoot: string,
@@ -360,7 +460,9 @@ export interface PywebviewApi {
     poseDirs: string[],
     normPath: string,
     config: PipelineConfig,
-    outputDir: string | null
+    outputDir: string | null,
+    annotationsByVideo?: Record<string, TrialAnnotations> | null,
+    defaultCameraRole?: CameraRole | null
   ): Promise<{ started: boolean; output_dir?: string; reason?: string }>;
   get_batch_status(): Promise<BatchStatus>;
 }

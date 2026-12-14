@@ -82,6 +82,34 @@ def export_trial_outputs(output: PipelineOutput, output_dir: Path | str) -> dict
         "fps": output.trial.fps,
         "image_size": list(output.trial.image_size),
     }
+    if output.annotations is not None:
+        cfg_payload["annotations"] = output.annotations.to_dict()
+    if output.long_jump is not None:
+        cfg_payload["long_jump"] = output.long_jump
+
+    extra_csvs: list[str] = []
+    if output.long_jump and output.long_jump.get("step_rows"):
+        steps_path = out_dir / "approach_steps.csv"
+        pd.DataFrame(output.long_jump["step_rows"]).to_csv(
+            steps_path, index=False, encoding="utf-8-sig"
+        )
+        extra_csvs.append(str(steps_path))
+    if output.long_jump and output.long_jump.get("event_snapshots"):
+        snap_rows = []
+        for ev in output.long_jump["event_snapshots"]:
+            snap_rows.append(
+                {
+                    "event_key": ev["key"],
+                    "event_label": ev["label"],
+                    "frame": ev["frame"],
+                    "time_sec": ev["time_sec"],
+                    **ev.get("values", {}),
+                }
+            )
+        ev_path = out_dir / "event_snapshots.csv"
+        pd.DataFrame(snap_rows).to_csv(ev_path, index=False, encoding="utf-8-sig")
+        extra_csvs.append(str(ev_path))
+
     if output.trial.qc is not None:
         qc = output.trial.qc
         cfg_payload["qc"] = {
@@ -117,7 +145,7 @@ def export_trial_outputs(output: PipelineOutput, output_dir: Path | str) -> dict
     svg_paths = export_svgs(output, out_dir, output.config.svg)
     return {
         "svgs": [str(p) for p in svg_paths],
-        "csvs": [str(ts_path), str(sum_path)],
+        "csvs": [str(ts_path), str(sum_path), *extra_csvs],
         "meta": [str(cfg_path)],
     }
 

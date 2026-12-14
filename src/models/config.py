@@ -13,6 +13,67 @@ DiffMethod = Literal["central", "savgol"]
 SvgLayout = Literal["individual", "stacked", "both"]
 SvgStylePreset = Literal["poster", "paper"]
 SvgFontType = Literal["none", "path"]
+CameraRole = Literal["approach", "takeoff", "flight"]
+
+
+@dataclass
+class LongJumpEvent:
+    """Named frame-level event marker for Long Jump analysis."""
+
+    key: str
+    label: str
+    frame: int
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> LongJumpEvent:
+        return cls(
+            key=str(data["key"]),
+            label=str(data.get("label", data["key"])),
+            frame=int(data["frame"]),
+        )
+
+
+@dataclass
+class StepContact:
+    """Foot ground-contact frame for approach step segmentation."""
+
+    frame: int
+    foot: Literal["L", "R"] = "L"
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> StepContact:
+        foot_raw = str(data.get("foot", "L")).upper()
+        foot: Literal["L", "R"] = "R" if foot_raw == "R" else "L"
+        return cls(frame=int(data["frame"]), foot=foot)
+
+
+@dataclass
+class TrialAnnotations:
+    """Per-video Long Jump camera role, event markers, step contacts, and optional crop range."""
+
+    camera_role: CameraRole = "takeoff"
+    events: list[LongJumpEvent] = field(default_factory=list)
+    steps: list[StepContact] = field(default_factory=list)
+    crop_range: tuple[int, int] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> TrialAnnotations:
+        role_raw = str(data.get("camera_role", "takeoff"))
+        role: CameraRole = (
+            role_raw if role_raw in ("approach", "takeoff", "flight") else "takeoff"
+        )  # type: ignore[assignment]
+        events = [LongJumpEvent.from_dict(e) for e in data.get("events", []) if "frame" in e]
+        steps = [StepContact.from_dict(s) for s in data.get("steps", []) if "frame" in s]
+        raw_crop = data.get("crop_range")
+        crop: tuple[int, int] | None = None
+        if isinstance(raw_crop, (list, tuple)) and len(raw_crop) == 2:
+            s_f, e_f = int(raw_crop[0]), int(raw_crop[1])
+            if e_f > s_f:
+                crop = (s_f, e_f)
+        return cls(camera_role=role, events=events, steps=steps, crop_range=crop)
 
 
 @dataclass

@@ -15,9 +15,14 @@ from src.core.smoothing import (
 from src.io.norm_loader import load_normalization
 from src.io.pose_loader import discover_trials, load_pose_trial
 from src.metrics.kinematics import _differentiate_2d
+from src.metrics.long_jump import (
+    compute_long_jump_analysis,
+    detect_long_jump_annotations,
+    infer_camera_role,
+)
 from src.metrics.registry import execute_metrics
 from src.metrics.virtual_points import PointStore
-from src.models.config import PipelineConfig
+from src.models.config import CameraRole, PipelineConfig, TrialAnnotations
 from src.models.trial import NormalizationModel, PipelineOutput, PoseTrial
 
 import numpy as np
@@ -138,11 +143,29 @@ class AnalysisPipeline:
             "residual_analysis": residual,
         }
 
+    def detect_long_jump_events(
+        self,
+        pose_dir: Path | str,
+        norm_source: Path | str | NormalizationModel,
+        config: PipelineConfig,
+        camera_role: CameraRole | None = None,
+        step_method: str = "ankle_y_min",
+    ) -> TrialAnnotations:
+        """Run Stages 1-3 and auto-detect Long Jump events/steps."""
+        trial, _ = self._prepare_normalized_trial(pose_dir, norm_source, config)
+        trial.smooth_xy_m = smooth_trajectory(
+            trial.norm_xy_m, trial.valid_mask, trial.fps, config.smoothing, scores=trial.scores
+        )
+        role = camera_role or infer_camera_role(trial.camera_id, str(trial.pose_dir))
+        sm = "zeni" if step_method == "zeni" else "ankle_y_min"
+        return detect_long_jump_annotations(trial, role, step_method=sm)  # type: ignore[arg-type]
+
     def run_trial(
         self,
         pose_dir: Path | str,
         norm_source: Path | str | NormalizationModel,
         config: PipelineConfig,
+        annotations: TrialAnnotations | dict[str, Any] | None = None,
     ) -> PipelineOutput:
         # Stage 1 & 2: Load, Preprocess & Coordinate Normalization
         trial, norm = self._prepare_normalized_trial(pose_dir, norm_source, config)
@@ -162,12 +185,24 @@ class AnalysisPipeline:
         # Stage 4: Pluggable Metrics DAG
         metrics = execute_metrics(trial, config.metrics, comparison_trajs)
 
+        # Stage 5: Long Jump Domain Annotations & Event/Step Analysis
+        if isinstance(annotations, TrialAnnotations):
+            ann = annotations
+        elif isinstance(annotations, dict):
+            ann = TrialAnnotations.from_dict(annotations)
+        else:
+            role = infer_camera_role(trial.camera_id, str(trial.pose_dir))
+            ann = detect_long_jump_annotations(trial, role)
+        lj_data = compute_long_jump_analysis(trial, metrics, ann)
+
         return PipelineOutput(
             trial=trial,
             norm=norm,
             metrics=metrics,
             config=config,
             comparison_trajectories=comparison_trajs,
+            annotations=ann,
+            long_jump=lj_data,
         )
 
     def run_batch_dirs(
@@ -177,6 +212,8 @@ class AnalysisPipeline:
         config: PipelineConfig,
         output_dir: Path | str,
         progress_cb: Callable[[int, int, str], None] | None = None,
+        annotations_by_video: dict[str, dict[str, Any]] | None = None,
+        default_camera_role: CameraRole | None = None,
     ) -> list[dict]:
         """Run an explicit list of video folders, exporting each and writing batch_summary.csv."""
         from src.io.exporter import export_batch_summary, export_trial_outputs
@@ -185,6 +222,7 @@ class AnalysisPipeline:
         norm = load_normalization(norm_path)
         out_root = Path(output_dir)
         out_root.mkdir(parents=True, exist_ok=True)
+        ann_map = annotations_by_video or {}
 
         rows: list[dict] = []
         used_names: dict[str, int] = {}
@@ -194,7 +232,14 @@ class AnalysisPipeline:
             if progress_cb:
                 progress_cb(idx, total, trial_name)
             try:
-                res = self.run_trial(trial_dir, norm, config)
+                ann_entry = ann_map.get(str(trial_dir)) or ann_map.get(str(trial_dir.resolve()))
+                if ann_entry is None and default_camera_role is not None:
+                    ann_obj: TrialAnnotations | dict[str, Any] | None = self.detect_long_jump_events(
+                        trial_dir, norm, config, camera_role=default_camera_role
+                    )
+                else:
+                    ann_obj = ann_entry
+                res = self.run_trial(trial_dir, norm, config, annotations=ann_obj)
                 base_folder = trial_name
                 if base_folder in used_names:
                     used_names[base_folder] += 1
@@ -318,4 +363,21 @@ def _build_batch_row(
                 s_sum = mres.summary.get(s.key, {})
                 row[f"{m_id}_{s.key}_max"] = s_sum.get("max")
                 row[f"{m_id}_{s.key}_mean"] = s_sum.get("mean")
+
+    lj = output.long_jump or {}
+    row["lj_role"] = lj.get("camera_role", "")
+    app = lj.get("approach_summary") or {}
+    to = lj.get("takeoff_summary") or {}
+    flt = lj.get("flight_summary") or {}
+    row["lj_step_count"] = app.get("step_count")
+    row["lj_peak_step_vx_mps"] = round(app["peak_step_vx_mps"], 3) if app.get("peak_step_vx_mps") is not None else None
+    row["lj_final_step_vx_mps"] = round(app["final_step_vx_mps"], 3) if app.get("final_step_vx_mps") is not None else None
+    row["lj_contact_time_ms"] = round(to["contact_time_ms"], 1) if to.get("contact_time_ms") is not None else None
+    row["lj_vx_td_mps"] = round(to["vx_td_mps"], 3) if to.get("vx_td_mps") is not None else None
+    row["lj_vx_to_mps"] = round(to["vx_to_mps"], 3) if to.get("vx_to_mps") is not None else None
+    row["lj_vy_to_mps"] = round(to["vy_to_mps"], 3) if to.get("vy_to_mps") is not None else None
+    row["lj_takeoff_angle_deg"] = round(to["takeoff_angle_deg"], 2) if to.get("takeoff_angle_deg") is not None else None
+    row["lj_apex_height_m"] = round(flt["apex_height_m"], 3) if flt.get("apex_height_m") is not None else None
+    row["lj_flight_time_s"] = round(flt["flight_time_s"], 3) if flt.get("flight_time_s") is not None else None
+    row["lj_landing_reach_m"] = round(flt["landing_reach_m"], 3) if flt.get("landing_reach_m") is not None else None
     return row

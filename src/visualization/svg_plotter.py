@@ -41,6 +41,8 @@ def _configure_matplotlib(cfg: SvgExportConfig) -> dict[str, Any]:
     plt.rcParams["svg.fonttype"] = cfg.fonttype
     plt.rcParams["font.family"] = "sans-serif"
     plt.rcParams["font.sans-serif"] = [
+        "Noto Sans JP",
+        "Bahnschrift",
         "BIZ UDPGothic",
         "Yu Gothic",
         "Meiryo",
@@ -134,6 +136,59 @@ def _plot_series_on_axis(
         ax.plot(t, y, color=color, linewidth=lw, linestyle="-", label=series.label, zorder=3)
 
 
+def _draw_event_lines(
+    ax: plt.Axes,
+    output: PipelineOutput,
+    sl: slice,
+    show_labels: bool = True,
+) -> None:
+    """Draw Long Jump event and step vertical markers inside the active/cropped slice."""
+    ann = output.annotations
+    if ann is None:
+        return
+    t_full = output.trial.time_axis_sec
+    n = len(t_full)
+    s_lo = sl.start or 0
+    s_hi = (sl.stop or n) - 1
+    if s_hi < s_lo:
+        return
+
+    ymin, ymax = ax.get_ylim()
+    # Draw approach step markers lightly if present
+    for idx, st in enumerate(ann.steps):
+        if s_lo <= st.frame <= s_hi:
+            tx = float(t_full[st.frame])
+            ax.axvline(tx, color="#64748B", linestyle=":", linewidth=1.0, alpha=0.75, zorder=2)
+            if show_labels:
+                ax.text(
+                    tx,
+                    ymax,
+                    f"S{idx + 1}({st.foot})",
+                    fontsize=7.5,
+                    color="#475569",
+                    ha="center",
+                    va="bottom",
+                    clip_on=False,
+                )
+
+    for ev in ann.events:
+        if s_lo <= ev.frame <= s_hi:
+            tx = float(t_full[ev.frame])
+            ax.axvline(tx, color="#D44C47", linestyle="--", linewidth=1.3, alpha=0.85, zorder=4)
+            if show_labels:
+                ax.text(
+                    tx,
+                    ymax,
+                    ev.label,
+                    fontsize=8.0,
+                    fontweight="bold",
+                    color="#D44C47",
+                    ha="center",
+                    va="bottom",
+                    clip_on=False,
+                )
+
+
 def _render_metric_panel(
     ax: plt.Axes,
     t: np.ndarray,
@@ -141,6 +196,9 @@ def _render_metric_panel(
     cfg: SvgExportConfig,
     style: dict[str, Any],
     show_xlabel: bool,
+    output: PipelineOutput | None = None,
+    sl: slice | None = None,
+    show_event_labels: bool = True,
 ) -> None:
     for idx, s in enumerate(metric.series):
         color = SERIES_COLORS[idx % len(SERIES_COLORS)]
@@ -164,6 +222,9 @@ def _render_metric_panel(
     ax.spines["bottom"].set_color("#94A3B8")
     ax.grid(True, which="major", color="#E4E9F0", linewidth=0.7)
 
+    if output is not None and sl is not None:
+        _draw_event_lines(ax, output, sl, show_labels=show_event_labels)
+
     if len(metric.series) > 1 or cfg.show_raw or metric.series[0].comparison_values:
         ax.legend(frameon=False, fontsize=style["legend_size"], loc="best")
 
@@ -172,10 +233,54 @@ def _render_metric_panel(
 
 
 def _active_slice_for_plot(output: PipelineOutput) -> slice:
+    n = len(output.trial.time_axis_sec)
+    if output.annotations and output.annotations.crop_range is not None:
+        cs, ce = output.annotations.crop_range
+        cs_c = max(0, min(n, cs))
+        ce_c = max(cs_c + 1, min(n, ce + 1))
+        if ce_c > cs_c:
+            return slice(cs_c, ce_c)
     sl = output.trial.active_slice
     if sl.stop > sl.start:
         return sl
-    return slice(0, len(output.trial.time_axis_sec))
+    return slice(0, n)
+
+
+def _export_approach_steps_svg(
+    output: PipelineOutput,
+    output_dir: Path,
+    prefix: str,
+    style: dict[str, Any],
+) -> Path | None:
+    lj = output.long_jump or {}
+    rows = lj.get("step_rows") or []
+    if len(rows) < 2:
+        return None
+    steps_x = np.array([r["step_index"] for r in rows], dtype=float)
+    vx_mean = np.array([r["vx_mean_mps"] if r["vx_mean_mps"] is not None else np.nan for r in rows], dtype=float)
+    vx_max = np.array([r["vx_max_mps"] if r["vx_max_mps"] is not None else np.nan for r in rows], dtype=float)
+    vx_con = np.array([r["vx_at_contact_mps"] if r["vx_at_contact_mps"] is not None else np.nan for r in rows], dtype=float)
+
+    fig, ax = plt.subplots(figsize=(style["width_in"], style["panel_height_in"] + 0.5), facecolor="#FFFFFF")
+    ax.bar(steps_x, np.nan_to_num(vx_mean, nan=0.0), width=0.52, color="#2383E2", alpha=0.28, label="区間平均 Vx")
+    ax.plot(steps_x, vx_max, marker="o", color="#2383E2", linewidth=style["line_width"], label="区間最大 Vx")
+    ax.plot(steps_x, vx_con, marker="s", linestyle="--", color="#D44C47", linewidth=max(1.2, style["line_width"] * 0.8), label="接地時 Vx")
+
+    ax.set_xticks(steps_x)
+    ax.set_xticklabels([f"{int(r['step_index'])}\n({r['foot']})" for r in rows], fontsize=style["tick_size"])
+    ax.set_xlabel("助走ステップ", fontsize=style["label_size"], color="#142233")
+    ax.set_ylabel("水平速度 Vx [m/s]", fontsize=style["label_size"], color="#142233")
+    title_base = f"{output.trial.camera_id} {output.trial.trial_id}".strip()
+    ax.set_title(f"{title_base} — 助走ステップ別 水平速度", fontsize=style["title_size"], color="#142233", loc="left", pad=10)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.grid(True, axis="y", color="#E4E9F0", linewidth=0.7)
+    ax.legend(frameon=False, fontsize=style["legend_size"], loc="best")
+    fig.tight_layout()
+    out_path = output_dir / f"{prefix}_approach_steps.svg"
+    fig.savefig(out_path, format="svg", facecolor="#FFFFFF")
+    plt.close(fig)
+    return out_path
 
 
 def export_svgs(
@@ -199,11 +304,12 @@ def export_svgs(
         return []
 
     prefix = f"{output.trial.camera_id}_{output.trial.trial_id}".strip("_") or output.trial.trial_id
+    title_base = f"{output.trial.camera_id} {output.trial.trial_id}".strip()
     saved_paths: list[Path] = []
 
     if svg_cfg.layout in ("individual", "both"):
         for metric in metrics_list:
-            # Slice series to active range
+            # Slice series to active/cropped range
             sliced_metric = MetricResult(
                 spec_id=metric.spec_id,
                 metric_type=metric.metric_type,
@@ -227,12 +333,22 @@ def export_svgs(
                 figsize=(style["width_in"], style["panel_height_in"] + 0.4),
                 facecolor="#FFFFFF",
             )
-            _render_metric_panel(ax, t, sliced_metric, svg_cfg, style, show_xlabel=True)
+            _render_metric_panel(
+                ax,
+                t,
+                sliced_metric,
+                svg_cfg,
+                style,
+                show_xlabel=True,
+                output=output,
+                sl=sl,
+                show_event_labels=True,
+            )
             ax.set_title(
-                f"{output.trial.camera_id} 試技{output.trial.trial_id} — {metric.label}",
+                f"{title_base} — {metric.label}",
                 fontsize=style["title_size"],
                 color="#142233",
-                pad=10,
+                pad=18,
                 loc="left",
             )
             fig.tight_layout()
@@ -280,13 +396,16 @@ def export_svgs(
                 svg_cfg,
                 style,
                 show_xlabel=(i == n_panels - 1),
+                output=output,
+                sl=sl,
+                show_event_labels=(i == 0),
             )
             if i == 0:
                 ax.set_title(
-                    f"{output.trial.camera_id} 試技{output.trial.trial_id}",
+                    title_base,
                     fontsize=style["title_size"],
                     color="#142233",
-                    pad=10,
+                    pad=18,
                     loc="left",
                 )
         fig.tight_layout()
@@ -294,5 +413,9 @@ def export_svgs(
         fig.savefig(out_path, format="svg", facecolor="#FFFFFF")
         plt.close(fig)
         saved_paths.append(out_path)
+
+    step_svg = _export_approach_steps_svg(output, output_dir, prefix, style)
+    if step_svg is not None:
+        saved_paths.append(step_svg)
 
     return saved_paths

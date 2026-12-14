@@ -406,14 +406,14 @@ const WinterResidualChart: React.FC<ResidualChartProps> = ({
     noise_line_slope !== null && noise_line_intercept_mm !== null;
 
   return (
-    <div className="notion-card" style={{ padding: "12px 14px" }}>
+    <div className="notion-card" style={{ padding: "14px 16px" }}>
       <div className="notion-card-header">
         <div>
           <h3 className="notion-card-title">
-            Winter 残差解析（仮：カットオフ Hz vs 残差 RMS）
+            Winter 残差解析（カットオフ Hz vs 残差 RMS [mm]）
           </h3>
           <div className="field-label">
-            高周波側のノイズ回帰直線との遷移点が推奨カットオフ周波数の目安です（グラフは今後再設計予定）。
+            高周波側のノイズ回帰直線との遷移点が推奨カットオフ周波数の目安です（グラフ上の点を押すと適用）。
           </div>
         </div>
         {recommended_hz !== null && (
@@ -524,6 +524,7 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
   const [activePreset, setActivePreset] = useState("default");
   const [targetPoint, setTargetPoint] = useState("mid_hip");
   const [preview, setPreview] = useState<SmoothingPreviewResponse | null>(null);
+  const [mainTab, setMainTab] = useState<"waveforms" | "diagnostics">("waveforms");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cursorFrame, setCursorFrame] = useState(0);
@@ -1084,6 +1085,7 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
         <div
           style={{
             display: "flex",
+            flexWrap: "wrap",
             alignItems: "center",
             justifyContent: "space-between",
             gap: 12,
@@ -1097,17 +1099,35 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
               位置軌跡と水平・鉛直速度・残差解析を見比べながら最適な平滑化条件を確認します。
             </div>
           </div>
-          {preview && (
-            <span className="path-pill num">
-              {preview.trial_meta.trial_id} ・{" "}
-              {preview.trial_meta.fps.toFixed(1)} fps
-            </span>
-          )}
+          <div className="input-with-btn" style={{ gap: 10 }}>
+            <div className="mode-tabs" role="tablist">
+              <button
+                type="button"
+                className={`mode-tab ${mainTab === "waveforms" ? "active" : ""}`}
+                onClick={() => setMainTab("waveforms")}
+              >
+                波形プレビュー（軌跡 / Vx / Vy）
+              </button>
+              <button
+                type="button"
+                className={`mode-tab ${mainTab === "diagnostics" ? "active" : ""}`}
+                onClick={() => setMainTab("diagnostics")}
+              >
+                残差解析・定量比較
+              </button>
+            </div>
+            {preview && (
+              <span className="path-pill num">
+                {preview.trial_meta.trial_id} ・{" "}
+                {preview.trial_meta.fps.toFixed(1)} fps
+              </span>
+            )}
+          </div>
         </div>
 
         {error && <div className="error-box">{error}</div>}
 
-        {sliceData && (
+        {sliceData && mainTab === "waveforms" && (
           <>
             <div className="legend-bar">
               {config.svg.show_raw && (
@@ -1220,10 +1240,31 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
                 onCursorFrameChange={setCursorFrame}
               />
             </div>
+          </>
+        )}
 
-            {/* Quantitative Comparison Mini-Table */}
-            <div className="notion-card" style={{ padding: "12px 14px" }}>
-              <h3 className="notion-card-title">定量比較ミニ表（仮）</h3>
+        {sliceData && mainTab === "diagnostics" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            {preview?.residual_analysis && (
+              <WinterResidualChart
+                residual={preview.residual_analysis}
+                activeCutoffHz={config.smoothing.cutoff_hz}
+                onApplyCutoff={(hz) =>
+                  updateSmooth({
+                    use_body_group_cutoffs: false,
+                    cutoff_hz: hz,
+                  })
+                }
+              />
+            )}
+
+            <div className="notion-card" style={{ padding: "14px 16px" }}>
+              <div className="notion-card-header">
+                <h3 className="notion-card-title">定量比較テーブル</h3>
+                <span className="field-label">
+                  対象: {preview?.target_label_ja || "腰中点"} ・ 加速度ジッターが小さいほど微分波形が滑らかです
+                </span>
+              </div>
               <table className="data-table">
                 <thead>
                   <tr>
@@ -1283,21 +1324,7 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
                 </tbody>
               </table>
             </div>
-
-            {/* Provisional Winter Residual Analysis Chart */}
-            {preview?.residual_analysis && (
-              <WinterResidualChart
-                residual={preview.residual_analysis}
-                activeCutoffHz={config.smoothing.cutoff_hz}
-                onApplyCutoff={(hz) =>
-                  updateSmooth({
-                    use_body_group_cutoffs: false,
-                    cutoff_hz: hz,
-                  })
-                }
-              />
-            )}
-          </>
+          </div>
         )}
       </main>
     </div>
