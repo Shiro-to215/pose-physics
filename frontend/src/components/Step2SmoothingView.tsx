@@ -31,6 +31,27 @@ const COMP_OTHER_CANDIDATES: {
   cfg: Partial<SmoothingConfig> & { method: SmoothingConfig["method"] };
 }[] = [
   {
+    id: "cd_12",
+    label: "臨界減衰 (12 Hz)",
+    cfg: { method: "critically_damped", cutoff_hz: 12, order: 4, winter_correction: true },
+  },
+  {
+    id: "whit_q12",
+    label: "Whittaker 5次 (12 Hz)",
+    cfg: {
+      method: "weighted_whittaker",
+      cutoff_hz: 12,
+      whittaker_order: 3,
+      whittaker_robust: false,
+      whittaker_auto_gcv: false,
+    },
+  },
+  {
+    id: "kalman_12",
+    label: "RTSカルマン (12 Hz)",
+    cfg: { method: "rts_kalman", cutoff_hz: 12, kalman_adaptive: true },
+  },
+  {
     id: "sg_45",
     label: "Savitzky-Golay (45 ms)",
     cfg: { method: "savgol", window_ms: 45, polyorder: 3 },
@@ -372,15 +393,29 @@ interface ResidualChartProps {
   residual: ResidualAnalysisPayload;
   activeCutoffHz: number;
   onApplyCutoff: (hz: number) => void;
+  onApplyGroupCutoffs: (groups: { trunk: number; mid: number; distal: number }) => void;
 }
 
 const WinterResidualChart: React.FC<ResidualChartProps> = ({
   residual,
   activeCutoffHz,
   onApplyCutoff,
+  onApplyGroupCutoffs,
 }) => {
-  const { cutoffs_hz, rms_total_mm, rms_x_mm, rms_y_mm, recommended_hz, noise_line_slope, noise_line_intercept_mm } =
-    residual;
+  const {
+    cutoffs_hz,
+    rms_total_mm,
+    rms_x_mm,
+    rms_y_mm,
+    recommended_hz,
+    recommended_hz_x,
+    recommended_hz_y,
+    noise_line_slope,
+    noise_line_intercept_mm,
+    noise_line_r2,
+    challis_recommended_hz,
+    group_recommendations,
+  } = residual;
   if (!cutoffs_hz || cutoffs_hz.length < 2) return null;
 
   const W = 820;
@@ -405,105 +440,230 @@ const WinterResidualChart: React.FC<ResidualChartProps> = ({
   const hasNoiseLine =
     noise_line_slope !== null && noise_line_intercept_mm !== null;
 
+  const canApplyWinterGroups =
+    group_recommendations?.trunk?.winter_hz != null &&
+    group_recommendations?.mid?.winter_hz != null &&
+    group_recommendations?.distal?.winter_hz != null;
+
+  const canApplyChallisGroups =
+    group_recommendations?.trunk?.challis_hz != null &&
+    group_recommendations?.mid?.challis_hz != null &&
+    group_recommendations?.distal?.challis_hz != null;
+
   return (
-    <div className="notion-card" style={{ padding: "14px 16px" }}>
-      <div className="notion-card-header">
-        <div>
-          <h3 className="notion-card-title">
-            Winter 残差解析（カットオフ Hz vs 残差 RMS [mm]）
-          </h3>
-          <div className="field-label">
-            高周波側のノイズ回帰直線との遷移点が推奨カットオフ周波数の目安です（グラフ上の点を押すと適用）。
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <div className="notion-card" style={{ padding: "14px 16px" }}>
+        <div className="notion-card-header" style={{ flexWrap: "wrap", gap: 8 }}>
+          <div>
+            <h3 className="notion-card-title">
+              Winter (2009) 残差解析 &amp; Challis (1999) 自己相関解析
+            </h3>
+            <div className="field-label">
+              フル帯域（〜0.44 fs）で高周波ノイズ回帰直線（R²=
+              {noise_line_r2 != null ? noise_line_r2.toFixed(3) : "-"}）と残差自己相関を評価。
+              {recommended_hz_x != null && recommended_hz_y != null && (
+                <>
+                  {" "}
+                  Winter X={recommended_hz_x.toFixed(1)} Hz / Y={recommended_hz_y.toFixed(1)} Hz
+                </>
+              )}
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {recommended_hz !== null && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => onApplyCutoff(Math.round(recommended_hz * 2) / 2)}
+                title="Winter (2009) 推奨カットオフを適用"
+              >
+                Winter 推奨: {recommended_hz.toFixed(1)} Hz を適用
+              </button>
+            )}
+            {challis_recommended_hz != null && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onApplyCutoff(challis_recommended_hz)}
+                title="Challis (1999) 残差自己相関法による推奨カットオフを適用"
+              >
+                Challis 推奨: {challis_recommended_hz.toFixed(1)} Hz を適用
+              </button>
+            )}
           </div>
         </div>
-        {recommended_hz !== null && (
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            onClick={() => onApplyCutoff(recommended_hz)}
-            title="主フィルタのカットオフに反映"
-          >
-            推奨目安: {recommended_hz.toFixed(0)} Hz を適用
-          </button>
-        )}
+
+        <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: "block" }}>
+          {[0, 0.25, 0.5, 0.75, 1].map((r, i) => {
+            const yv = r * yMax;
+            return (
+              <g key={i}>
+                <line x1={padL} y1={toY(yv)} x2={W - padR} y2={toY(yv)} stroke="#EFEFED" />
+                <text x={padL - 7} y={toY(yv) + 3.5} textAnchor="end" fontSize={10.5} fill="#787774" className="num">
+                  {yv.toFixed(1)}
+                </text>
+              </g>
+            );
+          })}
+          {cutoffs_hz
+            .filter((_, idx) => idx % 3 === 0 || idx === cutoffs_hz.length - 1)
+            .map((f) => (
+              <text key={f} x={toX(f)} y={H - 8} textAnchor="middle" fontSize={10.5} fill="#787774" className="num">
+                {f}Hz
+              </text>
+            ))}
+
+          <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="#C7C6C0" />
+          <line x1={padL} y1={padT + plotH} x2={W - padR} y2={padT + plotH} stroke="#C7C6C0" />
+
+          {hasNoiseLine && (
+            <line
+              x1={toX(xMin)}
+              y1={toY(Math.max(0, Math.min(yMax, (noise_line_intercept_mm ?? 0) + (noise_line_slope ?? 0) * xMin)))}
+              x2={toX(xMax)}
+              y2={toY(Math.max(0, Math.min(yMax, (noise_line_intercept_mm ?? 0) + (noise_line_slope ?? 0) * xMax)))}
+              stroke="#9B9A97"
+              strokeDasharray="4 3"
+              strokeWidth={1.3}
+            />
+          )}
+
+          <polyline fill="none" stroke="#9B9A97" strokeWidth={1.1} strokeDasharray="2 2" points={makePts(rms_x_mm)} />
+          <polyline fill="none" stroke="#0F7B6C" strokeWidth={1.1} strokeDasharray="2 2" points={makePts(rms_y_mm)} />
+          <polyline fill="none" stroke="#2383E2" strokeWidth={2.2} points={makePts(rms_total_mm)} />
+
+          {recommended_hz !== null && (
+            <line
+              x1={toX(recommended_hz)}
+              y1={padT}
+              x2={toX(recommended_hz)}
+              y2={padT + plotH}
+              stroke="#0F7B6C"
+              strokeWidth={1.6}
+              strokeDasharray="4 2"
+            />
+          )}
+
+          {challis_recommended_hz != null && (
+            <line
+              x1={toX(challis_recommended_hz)}
+              y1={padT}
+              x2={toX(challis_recommended_hz)}
+              y2={padT + plotH}
+              stroke="#7C3AED"
+              strokeWidth={1.5}
+              strokeDasharray="2 2"
+            />
+          )}
+
+          {activeCutoffHz >= xMin && activeCutoffHz <= xMax && (
+            <line
+              x1={toX(activeCutoffHz)}
+              y1={padT}
+              x2={toX(activeCutoffHz)}
+              y2={padT + plotH}
+              stroke="#D44C47"
+              strokeWidth={1.5}
+            />
+          )}
+
+          {cutoffs_hz.map((f, i) => (
+            <circle
+              key={f}
+              cx={toX(f)}
+              cy={toY(rms_total_mm[i])}
+              r={3.2}
+              fill={
+                f === challis_recommended_hz
+                  ? "#7C3AED"
+                  : recommended_hz !== null && Math.abs(f - recommended_hz) < 0.6
+                    ? "#0F7B6C"
+                    : "#2383E2"
+              }
+              style={{ cursor: "pointer" }}
+              onClick={() => onApplyCutoff(f)}
+            >
+              <title>{`${f} Hz: ${rms_total_mm[i].toFixed(2)} mm`}</title>
+            </circle>
+          ))}
+        </svg>
       </div>
 
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: "block" }}>
-        {[0, 0.25, 0.5, 0.75, 1].map((r, i) => {
-          const yv = r * yMax;
-          return (
-            <g key={i}>
-              <line x1={padL} y1={toY(yv)} x2={W - padR} y2={toY(yv)} stroke="#EFEFED" />
-              <text x={padL - 7} y={toY(yv) + 3.5} textAnchor="end" fontSize={10.5} fill="#787774" className="num">
-                {yv.toFixed(1)}
-              </text>
-            </g>
-          );
-        })}
-        {cutoffs_hz
-          .filter((_, idx) => idx % 2 === 0 || idx === cutoffs_hz.length - 1)
-          .map((f) => (
-            <text key={f} x={toX(f)} y={H - 8} textAnchor="middle" fontSize={10.5} fill="#787774" className="num">
-              {f}Hz
-            </text>
-          ))}
+      {group_recommendations && (
+        <div className="notion-card" style={{ padding: "12px 16px" }}>
+          <div className="notion-card-header" style={{ flexWrap: "wrap", gap: 8 }}>
+            <div>
+              <h3 className="notion-card-title">部位別 自動推奨カットオフ（体幹 / 膝・肘 / 足首・手首）</h3>
+              <div className="field-label">
+                部位差による見かけ骨長伸縮を防ぐため、適用後は Step 1/3 のセグメント長 CV% もご確認ください。
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {canApplyWinterGroups && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() =>
+                    onApplyGroupCutoffs({
+                      trunk: group_recommendations.trunk.winter_hz!,
+                      mid: group_recommendations.mid.winter_hz!,
+                      distal: group_recommendations.distal.winter_hz!,
+                    })
+                  }
+                >
+                  Winter 部位別推奨を適用
+                </button>
+              )}
+              {canApplyChallisGroups && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    onApplyGroupCutoffs({
+                      trunk: group_recommendations.trunk.challis_hz!,
+                      mid: group_recommendations.mid.challis_hz!,
+                      distal: group_recommendations.distal.challis_hz!,
+                    })
+                  }
+                >
+                  Challis 部位別推奨を適用
+                </button>
+              )}
+            </div>
+          </div>
 
-        <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="#C7C6C0" />
-        <line x1={padL} y1={padT + plotH} x2={W - padR} y2={padT + plotH} stroke="#C7C6C0" />
-
-        {hasNoiseLine && (
-          <line
-            x1={toX(xMin)}
-            y1={toY(Math.max(0, Math.min(yMax, (noise_line_intercept_mm ?? 0) + (noise_line_slope ?? 0) * xMin)))}
-            x2={toX(xMax)}
-            y2={toY(Math.max(0, Math.min(yMax, (noise_line_intercept_mm ?? 0) + (noise_line_slope ?? 0) * xMax)))}
-            stroke="#9B9A97"
-            strokeDasharray="4 3"
-            strokeWidth={1.3}
-          />
-        )}
-
-        <polyline fill="none" stroke="#9B9A97" strokeWidth={1.1} strokeDasharray="2 2" points={makePts(rms_x_mm)} />
-        <polyline fill="none" stroke="#0F7B6C" strokeWidth={1.1} strokeDasharray="2 2" points={makePts(rms_y_mm)} />
-        <polyline fill="none" stroke="#2383E2" strokeWidth={2.2} points={makePts(rms_total_mm)} />
-
-        {recommended_hz !== null && (
-          <line
-            x1={toX(recommended_hz)}
-            y1={padT}
-            x2={toX(recommended_hz)}
-            y2={padT + plotH}
-            stroke="#0F7B6C"
-            strokeWidth={1.6}
-            strokeDasharray="4 2"
-          />
-        )}
-
-        {activeCutoffHz >= xMin && activeCutoffHz <= xMax && (
-          <line
-            x1={toX(activeCutoffHz)}
-            y1={padT}
-            x2={toX(activeCutoffHz)}
-            y2={padT + plotH}
-            stroke="#D44C47"
-            strokeWidth={1.5}
-          />
-        )}
-
-        {cutoffs_hz.map((f, i) => (
-          <circle
-            key={f}
-            cx={toX(f)}
-            cy={toY(rms_total_mm[i])}
-            r={3.2}
-            fill={f === recommended_hz ? "#0F7B6C" : "#2383E2"}
-            style={{ cursor: "pointer" }}
-            onClick={() => onApplyCutoff(f)}
-          >
-            <title>{`${f} Hz: ${rms_total_mm[i].toFixed(2)} mm`}</title>
-          </circle>
-        ))}
-      </svg>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+            {(
+              [
+                { key: "trunk", title: "体幹・腰 (mid_hip)" },
+                { key: "mid", title: "中間 (左右膝平均)" },
+                { key: "distal", title: "遠位 (左右足首平均)" },
+              ] as const
+            ).map(({ key, title }) => {
+              const rec = group_recommendations[key];
+              return (
+                <div
+                  key={key}
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: 6,
+                    background: "var(--bg-subtle, #F7F7F5)",
+                    border: "1px solid var(--border-subtle, #E9E9E7)",
+                  }}
+                >
+                  <div className="field-label" style={{ fontWeight: 600 }}>
+                    {title}
+                  </div>
+                  <div className="num" style={{ fontSize: 12.5, marginTop: 4 }}>
+                    Winter: {rec?.winter_hz != null ? `${rec.winter_hz.toFixed(1)} Hz` : "-"} ・ Challis:{" "}
+                    {rec?.challis_hz != null ? `${rec.challis_hz.toFixed(1)} Hz` : "-"}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -587,7 +747,7 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
     });
 
   const compKey = (c: SmoothingConfig) =>
-    `${c.method}_${c.cutoff_hz}_${c.window_ms}_${c.order}_${Boolean(c.winter_correction)}`;
+    `${c.method}_${c.cutoff_hz}_${c.window_ms}_${c.order}_${Boolean(c.winter_correction)}_${c.whittaker_order}_${Boolean(c.whittaker_robust)}_${Boolean(c.whittaker_auto_gcv)}_${Boolean(c.kalman_adaptive)}`;
 
   const isHzChecked = (hz: number) =>
     config.svg.comparison_filters.some(
@@ -727,7 +887,9 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
   const currentTime = preview?.time_axis_sec[cursorFrame] ?? 0;
   const usesCutoffHz =
     config.smoothing.method === "butterworth" ||
-    config.smoothing.method === "weighted_whittaker";
+    config.smoothing.method === "critically_damped" ||
+    config.smoothing.method === "weighted_whittaker" ||
+    config.smoothing.method === "rts_kalman";
 
   return (
     <div className="step2-grid">
@@ -842,14 +1004,17 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
               }
             >
               <option value="butterworth">Butterworth ゼロ位相 (Winter準拠)</option>
+              <option value="critically_damped">臨界減衰 ゼロ位相 (Robertson &amp; Dowling)</option>
               <option value="weighted_whittaker">信頼度重み付き平滑化 (Whittaker)</option>
+              <option value="rts_kalman">適応RTSカルマンスムーザ</option>
               <option value="savgol">Savitzky-Golay</option>
               <option value="moving_average">単純移動平均</option>
               <option value="none">平滑化なし (生データ)</option>
             </select>
           </div>
 
-          {config.smoothing.method === "butterworth" && (
+          {(config.smoothing.method === "butterworth" ||
+            config.smoothing.method === "critically_damped") && (
             <>
               <div className="field-row">
                 <span className="field-label">実効次数（往復後）</span>
@@ -874,12 +1039,67 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
                     updateSmooth({ winter_correction: e.target.checked })
                   }
                 />
-                Winter 往復カットオフ補正を適用
+                往復カットオフ補正を適用（厳密デジタル変換）
               </label>
             </>
           )}
 
-          {usesCutoffHz && (
+          {config.smoothing.method === "weighted_whittaker" && (
+            <>
+              <div className="field-row">
+                <span className="field-label">差分ペナルティ次数</span>
+                <select
+                  className="select-box"
+                  value={config.smoothing.whittaker_order ?? 3}
+                  onChange={(e) =>
+                    updateSmooth({ whittaker_order: Number(e.target.value) || 3 })
+                  }
+                >
+                  <option value={3}>3階差分 / 5次スプライン相当 [推奨・放物線無歪み]</option>
+                  <option value={2}>2階差分 / 3次スプライン相当</option>
+                </select>
+              </div>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(config.smoothing.whittaker_robust)}
+                  onChange={(e) =>
+                    updateSmooth({ whittaker_robust: e.target.checked })
+                  }
+                />
+                ロバスト外れ値抑制 (IRLS Tukey重み)
+              </label>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(config.smoothing.whittaker_auto_gcv)}
+                  onChange={(e) =>
+                    updateSmooth({ whittaker_auto_gcv: e.target.checked })
+                  }
+                />
+                GCV 自動カットオフ最適化（部位別自動推定）
+              </label>
+            </>
+          )}
+
+          {config.smoothing.method === "rts_kalman" && (
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={config.smoothing.kalman_adaptive ?? true}
+                onChange={(e) =>
+                  updateSmooth({ kalman_adaptive: e.target.checked })
+                }
+              />
+              衝撃・外れ値適応 (Adaptive Q/R)
+            </label>
+          )}
+
+          {usesCutoffHz &&
+            !(
+              config.smoothing.method === "weighted_whittaker" &&
+              config.smoothing.whittaker_auto_gcv
+            ) && (
             <>
               <label className="checkbox-row">
                 <input
@@ -895,7 +1115,8 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
               {!config.smoothing.use_body_group_cutoffs ? (
                 <div className="field-row">
                   <span className="field-label">
-                    {config.smoothing.method === "weighted_whittaker"
+                    {config.smoothing.method === "weighted_whittaker" ||
+                    config.smoothing.method === "rts_kalman"
                       ? "等価カットオフ [Hz]"
                       : "カットオフ [Hz]"}
                   </span>
@@ -962,6 +1183,13 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
             </>
           )}
 
+          {config.smoothing.method === "weighted_whittaker" &&
+            config.smoothing.whittaker_auto_gcv && (
+              <div className="field-label" style={{ marginTop: 4 }}>
+                ※ GCV が各関節・各軸の最適平滑度を自動決定します（手動 Hz 指定不要）。
+              </div>
+            )}
+
           {(config.smoothing.method === "savgol" ||
             config.smoothing.method === "moving_average") && (
             <div className="two-col">
@@ -1016,6 +1244,42 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
               <option value="savgol">Savitzky-Golay 1階微分</option>
             </select>
           </div>
+        </div>
+
+        {/* Bone-length soft regularization */}
+        <div className="section-block">
+          <h3 className="section-title">骨格構造制約（2D骨長ソフト正則化）</h3>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={Boolean(config.smoothing.bone_length_reg)}
+              onChange={(e) =>
+                updateSmooth({ bone_length_reg: e.target.checked })
+              }
+            />
+            骨長変動を抑制する（3%不感帯付き）
+          </label>
+          {config.smoothing.bone_length_reg && (
+            <div className="field-row">
+              <span className="field-label">制約強度 (0〜2)</span>
+              <input
+                type="number"
+                step="0.05"
+                min={0.05}
+                max={2.0}
+                className="input-text num"
+                value={config.smoothing.bone_length_weight ?? 0.25}
+                onChange={(e) =>
+                  updateSmooth({
+                    bone_length_weight: Math.min(
+                      2.0,
+                      Math.max(0.0, Number(e.target.value) || 0.25)
+                    ),
+                  })
+                }
+              />
+            </div>
+          )}
         </div>
 
         {/* Comparison Filters */}
@@ -1253,6 +1517,12 @@ export const Step2SmoothingView: React.FC<Step2SmoothingViewProps> = ({
                   updateSmooth({
                     use_body_group_cutoffs: false,
                     cutoff_hz: hz,
+                  })
+                }
+                onApplyGroupCutoffs={(groups) =>
+                  updateSmooth({
+                    use_body_group_cutoffs: true,
+                    group_cutoffs_hz: groups,
                   })
                 }
               />

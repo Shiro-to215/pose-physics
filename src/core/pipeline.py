@@ -66,7 +66,12 @@ class AnalysisPipeline:
         """Run Stages 1-3 and compute target-point curves, quantitative metrics, and Winter residual analysis."""
         trial, norm = self._prepare_normalized_trial(pose_dir, norm_source, config)
         trial.smooth_xy_m = smooth_trajectory(
-            trial.norm_xy_m, trial.valid_mask, trial.fps, config.smoothing, scores=trial.scores
+            trial.norm_xy_m,
+            trial.valid_mask,
+            trial.fps,
+            config.smoothing,
+            scores=trial.scores,
+            interpolated_mask=trial.interpolated_mask,
         )
         comparison_trajs = compare_smoothers(
             trial.norm_xy_m,
@@ -74,6 +79,7 @@ class AnalysisPipeline:
             trial.fps,
             config.svg.comparison_filters,
             scores=trial.scores,
+            interpolated_mask=trial.interpolated_mask,
         )
 
         sl = (
@@ -130,6 +136,10 @@ class AnalysisPipeline:
             trial.active_slice,
             effective_order=config.smoothing.order,
             winter_correction=config.smoothing.winter_correction,
+            interpolated_mask=trial.interpolated_mask,
+            hampel_enabled=config.smoothing.hampel_enabled,
+            hampel_window_ms=config.smoothing.hampel_window_ms,
+            hampel_n_sigma=config.smoothing.hampel_n_sigma,
         )
 
         return {
@@ -154,11 +164,22 @@ class AnalysisPipeline:
         """Run Stages 1-3 and auto-detect Long Jump events/steps."""
         trial, _ = self._prepare_normalized_trial(pose_dir, norm_source, config)
         trial.smooth_xy_m = smooth_trajectory(
-            trial.norm_xy_m, trial.valid_mask, trial.fps, config.smoothing, scores=trial.scores
+            trial.norm_xy_m,
+            trial.valid_mask,
+            trial.fps,
+            config.smoothing,
+            scores=trial.scores,
+            interpolated_mask=trial.interpolated_mask,
         )
         role = camera_role or infer_camera_role(trial.camera_id, str(trial.pose_dir))
         sm = "zeni" if step_method == "zeni" else "ankle_y_min"
-        return detect_long_jump_annotations(trial, role, step_method=sm)  # type: ignore[arg-type]
+        return detect_long_jump_annotations(
+            trial,
+            role,
+            step_method=sm,  # type: ignore[arg-type]
+            diff_method=config.smoothing.diff_method,
+            window_ms=config.smoothing.window_ms,
+        )
 
     def run_trial(
         self,
@@ -172,7 +193,12 @@ class AnalysisPipeline:
 
         # Stage 3: Signal Smoothing (+ optional filter comparisons)
         trial.smooth_xy_m = smooth_trajectory(
-            trial.norm_xy_m, trial.valid_mask, trial.fps, config.smoothing, scores=trial.scores
+            trial.norm_xy_m,
+            trial.valid_mask,
+            trial.fps,
+            config.smoothing,
+            scores=trial.scores,
+            interpolated_mask=trial.interpolated_mask,
         )
         comparison_trajs = compare_smoothers(
             trial.norm_xy_m,
@@ -180,6 +206,7 @@ class AnalysisPipeline:
             trial.fps,
             config.svg.comparison_filters,
             scores=trial.scores,
+            interpolated_mask=trial.interpolated_mask,
         )
 
         # Stage 4: Pluggable Metrics DAG
@@ -192,8 +219,19 @@ class AnalysisPipeline:
             ann = TrialAnnotations.from_dict(annotations)
         else:
             role = infer_camera_role(trial.camera_id, str(trial.pose_dir))
-            ann = detect_long_jump_annotations(trial, role)
-        lj_data = compute_long_jump_analysis(trial, metrics, ann)
+            ann = detect_long_jump_annotations(
+                trial,
+                role,
+                diff_method=config.smoothing.diff_method,
+                window_ms=config.smoothing.window_ms,
+            )
+        lj_data = compute_long_jump_analysis(
+            trial,
+            metrics,
+            ann,
+            diff_method=config.smoothing.diff_method,
+            window_ms=config.smoothing.window_ms,
+        )
 
         return PipelineOutput(
             trial=trial,

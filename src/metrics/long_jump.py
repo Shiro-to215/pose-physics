@@ -134,6 +134,8 @@ def detect_long_jump_annotations(
     trial: PoseTrial,
     role: CameraRole,
     step_method: Literal["ankle_y_min", "zeni"] = "ankle_y_min",
+    diff_method: str = "central",
+    window_ms: float = 45.0,
 ) -> TrialAnnotations:
     """Auto-detect Long Jump step contacts and key events for the specified camera role."""
     xy_m = trial.smooth_xy_m if trial.smooth_xy_m.size else trial.norm_xy_m
@@ -141,7 +143,9 @@ def detect_long_jump_annotations(
     mh_xy, mh_val, _ = store.get("mid_hip")
     la_xy, la_val, _ = store.get("left_ankle")
     ra_xy, ra_val, _ = store.get("right_ankle")
-    _, mh_vy = _differentiate_2d(mh_xy, mh_val, trial.timestamps_sec, trial.fps, "central")
+    _, mh_vy = _differentiate_2d(
+        mh_xy, mh_val, trial.timestamps_sec, trial.fps, diff_method, window_ms=window_ms
+    )
 
     a0, a1 = _active_bounds(trial)
     fps = max(1.0, float(trial.fps))
@@ -251,6 +255,8 @@ def compute_long_jump_analysis(
     trial: PoseTrial,
     metrics: dict[str, MetricResult],
     annotations: TrialAnnotations,
+    diff_method: str = "central",
+    window_ms: float = 45.0,
 ) -> dict[str, Any]:
     """Compute Long Jump role-specific KPIs, approach step speeds, and event snapshots."""
     xy_m = trial.smooth_xy_m if trial.smooth_xy_m.size else trial.norm_xy_m
@@ -258,7 +264,9 @@ def compute_long_jump_analysis(
     mh_xy, mh_val, _ = store.get("mid_hip")
     la_xy, _, _ = store.get("left_ankle")
     ra_xy, _, _ = store.get("right_ankle")
-    mh_vx, mh_vy = _differentiate_2d(mh_xy, mh_val, trial.timestamps_sec, trial.fps, "central")
+    mh_vx, mh_vy = _differentiate_2d(
+        mh_xy, mh_val, trial.timestamps_sec, trial.fps, diff_method, window_ms=window_ms
+    )
 
     l_knee, _ = _compute_angle_series(store, "left_hip", "left_knee", "left_ankle", "interior")
     r_knee, _ = _compute_angle_series(store, "right_hip", "right_knee", "right_ankle", "interior")

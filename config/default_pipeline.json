@@ -32,7 +32,13 @@
       "trunk": 8.0,
       "mid": 10.0,
       "distal": 12.0
-    }
+    },
+    "whittaker_order": 3,
+    "whittaker_robust": false,
+    "whittaker_auto_gcv": false,
+    "kalman_adaptive": true,
+    "bone_length_reg": false,
+    "bone_length_weight": 0.25
   },
   "svg": {
     "layout": "both",

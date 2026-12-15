@@ -8,7 +8,15 @@ from typing import Any, Literal
 InterpolationMethod = Literal["linear", "cubic"]
 GroundYMode = Literal["auto_ankle_p5", "board_origin", "manual"]
 TimeZeroMode = Literal["video_start", "detection_start", "custom_frame"]
-SmoothingMethod = Literal["butterworth", "weighted_whittaker", "savgol", "moving_average", "none"]
+SmoothingMethod = Literal[
+    "butterworth",
+    "critically_damped",
+    "weighted_whittaker",
+    "rts_kalman",
+    "savgol",
+    "moving_average",
+    "none",
+]
 DiffMethod = Literal["central", "savgol"]
 SvgLayout = Literal["individual", "stacked", "both"]
 SvgStylePreset = Literal["poster", "paper"]
@@ -147,6 +155,12 @@ class SmoothingConfig:
     group_cutoffs_hz: dict[str, float] = field(
         default_factory=lambda: dict(DEFAULT_GROUP_CUTOFFS_HZ)
     )
+    whittaker_order: int = 3
+    whittaker_robust: bool = False
+    whittaker_auto_gcv: bool = False
+    kalman_adaptive: bool = True
+    bone_length_reg: bool = False
+    bone_length_weight: float = 0.25
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SmoothingConfig:
@@ -156,6 +170,9 @@ class SmoothingConfig:
             for k in ("trunk", "mid", "distal"):
                 if k in raw_groups and raw_groups[k] is not None:
                     groups[k] = float(raw_groups[k])
+        w_order_raw = int(data.get("whittaker_order", 3))
+        w_order = 2 if w_order_raw <= 2 else 3
+        b_weight = min(2.0, max(0.0, float(data.get("bone_length_weight", 0.25))))
         return cls(
             method=str(data.get("method", "butterworth")),  # type: ignore[arg-type]
             cutoff_hz=float(data.get("cutoff_hz", 12.0)),
@@ -169,6 +186,12 @@ class SmoothingConfig:
             hampel_n_sigma=float(data.get("hampel_n_sigma", 3.0)),
             use_body_group_cutoffs=bool(data.get("use_body_group_cutoffs", False)),
             group_cutoffs_hz=groups,
+            whittaker_order=w_order,
+            whittaker_robust=bool(data.get("whittaker_robust", False)),
+            whittaker_auto_gcv=bool(data.get("whittaker_auto_gcv", False)),
+            kalman_adaptive=bool(data.get("kalman_adaptive", True)),
+            bone_length_reg=bool(data.get("bone_length_reg", False)),
+            bone_length_weight=b_weight,
         )
 
 

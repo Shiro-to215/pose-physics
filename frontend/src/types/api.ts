@@ -3,7 +3,9 @@ export type GroundYMode = "auto_ankle_p5" | "board_origin" | "manual";
 export type TimeZeroMode = "video_start" | "detection_start" | "custom_frame";
 export type SmoothingMethod =
   | "butterworth"
+  | "critically_damped"
   | "weighted_whittaker"
+  | "rts_kalman"
   | "savgol"
   | "moving_average"
   | "none";
@@ -124,6 +126,12 @@ export interface SmoothingConfig {
     mid: number;
     distal: number;
   };
+  whittaker_order: number;
+  whittaker_robust: boolean;
+  whittaker_auto_gcv: boolean;
+  kalman_adaptive: boolean;
+  bone_length_reg: boolean;
+  bone_length_weight: number;
 }
 
 export interface MetricSpec {
@@ -274,14 +282,25 @@ export interface MidHipCurve {
   metrics?: PreviewMetricsSummary;
 }
 
+export interface GroupCutoffRecommendation {
+  winter_hz: number | null;
+  challis_hz: number | null;
+}
+
 export interface ResidualAnalysisPayload {
   cutoffs_hz: number[];
   rms_x_mm: number[];
   rms_y_mm: number[];
   rms_total_mm: number[];
   recommended_hz: number | null;
+  recommended_hz_x?: number | null;
+  recommended_hz_y?: number | null;
   noise_line_slope: number | null;
   noise_line_intercept_mm: number | null;
+  noise_line_r2?: number | null;
+  challis_scores?: number[];
+  challis_recommended_hz?: number | null;
+  group_recommendations?: Record<"trunk" | "mid" | "distal", GroupCutoffRecommendation>;
 }
 
 export interface SmoothingPreviewResponse {
