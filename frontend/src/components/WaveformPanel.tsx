@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { computeNiceAxis, formatNiceTick } from "../utils/niceTicks";
 import type {
   AnalysisResponse,
   MetricResultPayload,
@@ -98,7 +99,7 @@ const SinglePlotSvg: React.FC<SinglePlotSvgProps> = ({
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  const { tMin, tMax, yMin, yMax } = useMemo(() => {
+  const { tMin, tMax, yAxis, xAxis } = useMemo(() => {
     const t0 = times[0] ?? 0;
     const t1 = times[times.length - 1] ?? 1;
     let mn = Infinity;
@@ -123,19 +124,27 @@ const SinglePlotSvg: React.FC<SinglePlotSvgProps> = ({
       mn = 0;
       mx = 1;
     }
-    if (Math.abs(mx - mn) < 1e-6) {
-      mn -= 1;
-      mx += 1;
-    }
-    const margin = 0.08 * (mx - mn);
+    const yAx = computeNiceAxis(mn, mx, {
+      targetTicks: 5,
+      includeZeroIfNear: true,
+      isTime: false,
+    });
+    const tEnd = t1 > t0 ? t1 : t0 + 1;
+    const xAx = computeNiceAxis(t0, tEnd, {
+      targetTicks: 6,
+      includeZeroIfNear: false,
+      isTime: true,
+    });
     return {
       tMin: t0,
-      tMax: t1 > t0 ? t1 : t0 + 1,
-      yMin: mn - margin,
-      yMax: mx + margin,
+      tMax: tEnd,
+      yAxis: yAx,
+      xAxis: xAx,
     };
   }, [times, metric, showRaw]);
 
+  const yMin = yAxis.min;
+  const yMax = yAxis.max;
   const toX = (t: number) => padL + ((t - tMin) / (tMax - tMin)) * plotW;
   const toY = (v: number) => padT + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
 
@@ -158,9 +167,8 @@ const SinglePlotSvg: React.FC<SinglePlotSvgProps> = ({
     onCursorFrameChange(frames[bestIdx]);
   };
 
-  // Y ticks (4 intervals)
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => yMin + r * (yMax - yMin));
-  const xTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => tMin + r * (tMax - tMin));
+  const yTicks = yAxis.ticks;
+  const xTicks = xAxis.ticks.filter((xv) => xv >= tMin - 1e-9 && xv <= tMax + 1e-9);
 
   // Interpolated shaded bands (from first series)
   const interpBands: [number, number][] = [];
@@ -237,28 +245,32 @@ const SinglePlotSvg: React.FC<SinglePlotSvgProps> = ({
         ))}
 
         {/* Grid & ticks */}
-        {yTicks.map((yv, i) => (
-          <g key={`yt-${i}`}>
-            <line
-              x1={padL}
-              y1={toY(yv)}
-              x2={W - padR}
-              y2={toY(yv)}
-              stroke="#EFEFED"
-              strokeWidth={1}
-            />
-            <text
-              x={padL - 6}
-              y={toY(yv) + 3.5}
-              textAnchor="end"
-              fontSize={10.5}
-              fill="#787774"
-              className="num"
-            >
-              {yv.toFixed(1)}
-            </text>
-          </g>
-        ))}
+        {yTicks.map((yv, i) => {
+          const isZero = Math.abs(yv) < 1e-9;
+          return (
+            <g key={`yt-${i}`}>
+              <line
+                x1={padL}
+                y1={toY(yv)}
+                x2={W - padR}
+                y2={toY(yv)}
+                stroke={isZero ? "#64748B" : "#EFEFED"}
+                strokeWidth={isZero ? 1.4 : 1}
+              />
+              <text
+                x={padL - 6}
+                y={toY(yv) + 3.5}
+                textAnchor="end"
+                fontSize={10.5}
+                fontWeight={isZero ? 700 : 400}
+                fill={isZero ? "#374151" : "#787774"}
+                className="num"
+              >
+                {formatNiceTick(yv, yAxis.step)}
+              </text>
+            </g>
+          );
+        })}
 
         {xTicks.map((xv, i) => (
           <g key={`xt-${i}`}>
@@ -278,7 +290,7 @@ const SinglePlotSvg: React.FC<SinglePlotSvgProps> = ({
               fill="#787774"
               className="num"
             >
-              {xv.toFixed(2)}s
+              {formatNiceTick(xv, xAxis.step)}s
             </text>
           </g>
         ))}

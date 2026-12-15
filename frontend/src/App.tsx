@@ -4,6 +4,7 @@ import { Step2SmoothingView } from "./components/Step2SmoothingView";
 import { Step3MetricsView } from "./components/Step3MetricsView";
 import { TopBar, type WorkflowStep } from "./components/TopBar";
 import type {
+  CameraRole,
   PipelineConfig,
   SkeletonMeta,
   TrialAnnotations,
@@ -93,6 +94,20 @@ export const App: React.FC = () => {
           }
         }
         return Array.from(merged.values());
+      });
+      setAnnotationsByVideo((prev) => {
+        const next = { ...prev };
+        for (const v of res.videos) {
+          if (!next[v.pose_dir]) {
+            next[v.pose_dir] = {
+              camera_role: v.inferred_role ?? "takeoff",
+              events: [],
+              steps: [],
+              crop_range: null,
+            };
+          }
+        }
+        return next;
       });
     }
   }, []);
@@ -202,6 +217,16 @@ export const App: React.FC = () => {
           videos={videos}
           normPath={normPath}
           config={config}
+          annotationsByVideo={annotationsByVideo}
+          onUpdateVideoRole={(poseDir, role: CameraRole) =>
+            setAnnotationsByVideo((prev) => ({
+              ...prev,
+              [poseDir]: {
+                ...(prev[poseDir] ?? { events: [], steps: [], crop_range: null }),
+                camera_role: role,
+              },
+            }))
+          }
           dragTarget={dragTarget}
           resolveWarnings={resolveWarnings}
           onDismissWarnings={() => setResolveWarnings([])}

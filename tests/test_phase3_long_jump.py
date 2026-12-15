@@ -228,3 +228,47 @@ def test_svg_export_event_lines_crop_and_batch_long_jump(tmp_path: Path) -> None
     assert "lj_role" in df.columns
     assert "lj_step_count" in df.columns
     assert int(df.iloc[0]["lj_step_count"]) == 2
+
+
+def test_nice_axis_ticks_zero_anchored_and_role_descriptor(tmp_path: Path) -> None:
+    from src.io.pose_loader import inspect_video_descriptor
+    from src.visualization.svg_plotter import _compute_nice_axis
+    from tests.test_phase1_api import _create_synthetic_norm_npz, _create_synthetic_video
+
+    # Near-zero positive range expands to include 0 with nice 0.5 / 1.0 / 2.5 steps
+    ymin, ymax, step, ticks = _compute_nice_axis(0.2, 2.3)
+    assert ymin == 0.0
+    assert 0.0 in ticks
+    assert step in (0.5, 1.0)
+    assert ymax >= 2.3
+
+    # Signed range passes cleanly through 0
+    ymin_s, ymax_s, step_s, ticks_s = _compute_nice_axis(-1.8, 3.7)
+    assert ymin_s < 0.0 < ymax_s
+    assert 0.0 in ticks_s
+    assert step_s in (1.0, 2.0)
+
+    # Far-from-zero angle range does not force 0
+    ymin_a, ymax_a, _, ticks_a = _compute_nice_axis(115.0, 175.0)
+    assert ymin_a >= 100.0
+    assert 0.0 not in ticks_a
+
+    # inspect_video_descriptor includes inferred_role and run_trial auto-detects from role-only annotations
+    cam = tmp_path / "空中-GoPro"
+    v1 = _create_synthetic_video(cam / "1", fps=120.0, n_frames=60)
+    norm_path = _create_synthetic_norm_npz(tmp_path / "camera_norm.npz")
+    shutil.copytree(Path(__file__).resolve().parents[1] / "config", tmp_path / "config")
+
+    desc = inspect_video_descriptor(v1)
+    assert desc["inferred_role"] == "flight"
+
+    bridge = WorkbenchBridge(project_root=tmp_path)
+    cfg = bridge.get_default_config()
+    out = bridge.analyze_trial(
+        str(v1),
+        str(norm_path),
+        cfg,
+        annotations={"camera_role": "flight", "events": [], "steps": [], "crop_range": None},
+    )
+    assert out["annotations"]["camera_role"] == "flight"
+    assert len(out["annotations"]["events"]) >= 2

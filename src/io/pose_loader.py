@@ -219,6 +219,8 @@ def discover_trials(camera_dir: Path | str) -> list[Path]:
 
 def inspect_video_descriptor(pose_dir: Path | str) -> dict[str, Any]:
     """Load lightweight metadata and dimensions for a single video folder."""
+    from src.metrics.long_jump import infer_camera_role
+
     trial = load_pose_trial(pose_dir)
     return {
         "id": trial.trial_id,
@@ -229,6 +231,7 @@ def inspect_video_descriptor(pose_dir: Path | str) -> dict[str, Any]:
         "image_size": list(trial.image_size),
         "total_frames": int(trial.raw_xy_px.shape[0]),
         "enabled": True,
+        "inferred_role": infer_camera_role(trial.camera_id, str(trial.pose_dir)),
     }
 
 

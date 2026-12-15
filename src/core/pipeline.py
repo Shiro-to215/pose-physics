@@ -225,6 +225,15 @@ class AnalysisPipeline:
                 diff_method=config.smoothing.diff_method,
                 window_ms=config.smoothing.window_ms,
             )
+        if not ann.events and not ann.steps:
+            detected = detect_long_jump_annotations(
+                trial,
+                ann.camera_role,
+                diff_method=config.smoothing.diff_method,
+                window_ms=config.smoothing.window_ms,
+            )
+            detected.crop_range = ann.crop_range
+            ann = detected
         lj_data = compute_long_jump_analysis(
             trial,
             metrics,

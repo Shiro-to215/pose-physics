@@ -1,14 +1,64 @@
 import React, { useEffect, useState } from "react";
 import type {
+  CameraRole,
   NormalizationInspectResponse,
   PipelineConfig,
+  TrialAnnotations,
   VideoDescriptor,
 } from "../types/api";
+
+const ROLE_SMOOTHING_PRESETS: Record<
+  CameraRole,
+  {
+    label: string;
+    desc: string;
+    patch: Partial<PipelineConfig["smoothing"]>;
+  }
+> = {
+  approach: {
+    label: "助走向け (Whittaker 5次 10Hz)",
+    desc: "一定の走ステップを滑らかに保ちつつ接地時の速度変化を追従",
+    patch: {
+      method: "weighted_whittaker",
+      cutoff_hz: 10.0,
+      whittaker_order: 3,
+      whittaker_robust: false,
+      whittaker_auto_gcv: false,
+      use_body_group_cutoffs: false,
+    },
+  },
+  takeoff: {
+    label: "踏切向け (臨界減衰・部位別 10/14/18Hz)",
+    desc: "接地衝撃でのオーバーシュートを防ぎつつ足首の高周波成分を保持",
+    patch: {
+      method: "critically_damped",
+      cutoff_hz: 14.0,
+      order: 4,
+      winter_correction: true,
+      use_body_group_cutoffs: true,
+      group_cutoffs_hz: { trunk: 10.0, mid: 14.0, distal: 18.0 },
+    },
+  },
+  flight: {
+    label: "空中・着地向け (Whittaker 5次 8Hz)",
+    desc: "放物線軌道を歪めず空中姿勢を滑らかに抽出",
+    patch: {
+      method: "weighted_whittaker",
+      cutoff_hz: 8.0,
+      whittaker_order: 3,
+      whittaker_robust: false,
+      whittaker_auto_gcv: false,
+      use_body_group_cutoffs: false,
+    },
+  },
+};
 
 interface Step1InputViewProps {
   videos: VideoDescriptor[];
   normPath: string;
   config: PipelineConfig;
+  annotationsByVideo: Record<string, TrialAnnotations>;
+  onUpdateVideoRole: (poseDir: string, role: CameraRole) => void;
   dragTarget: "video" | "norm" | null;
   resolveWarnings: string[];
   onDismissWarnings: () => void;
@@ -31,6 +81,8 @@ export const Step1InputView: React.FC<Step1InputViewProps> = ({
   videos,
   normPath,
   config,
+  annotationsByVideo,
+  onUpdateVideoRole,
   dragTarget,
   resolveWarnings,
   onDismissWarnings,
@@ -199,25 +251,87 @@ export const Step1InputView: React.FC<Step1InputViewProps> = ({
               </div>
             </div>
           ) : !isMulti ? (
-            <div
-              className={`dropzone compact ${dragTarget === "video" ? "drag-over" : ""}`}
-              onClick={() => void handlePickVideoFolder()}
-              title="クリックまたはドロップで変更・追加"
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
-                <span className="video-id-chip">{videos[0].id}</span>
-                <div style={{ minWidth: 0 }}>
-                  <div className="dropzone-title" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                    {videos[0].pose_dir}
-                  </div>
-                  <div className="dropzone-sub num">
-                    {videos[0].camera_id ? `${videos[0].camera_id} / ` : ""}
-                    {videos[0].fps.toFixed(1)} fps ・ {videos[0].total_frames} F ・{" "}
-                    {videos[0].image_size[0]}×{videos[0].image_size[1]}
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div
+                className={`dropzone compact ${dragTarget === "video" ? "drag-over" : ""}`}
+                onClick={() => void handlePickVideoFolder()}
+                title="クリックまたはドロップで変更・追加"
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
+                  <span className="video-id-chip">{videos[0].id}</span>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="dropzone-title" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {videos[0].pose_dir}
+                    </div>
+                    <div className="dropzone-sub num">
+                      {videos[0].camera_id ? `${videos[0].camera_id} / ` : ""}
+                      {videos[0].fps.toFixed(1)} fps ・ {videos[0].total_frames} F ・{" "}
+                      {videos[0].image_size[0]}×{videos[0].image_size[1]}
+                    </div>
                   </div>
                 </div>
+                <span className="field-label">単一動画</span>
               </div>
-              <span className="field-label">単一動画</span>
+
+              {(() => {
+                const v0 = videos[0];
+                const role: CameraRole =
+                  annotationsByVideo[v0.pose_dir]?.camera_role ??
+                  v0.inferred_role ??
+                  "takeoff";
+                const rec = ROLE_SMOOTHING_PRESETS[role];
+                return (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      padding: "8px 12px",
+                      borderRadius: 6,
+                      background: "var(--bg-subtle, #F7F7F5)",
+                      border: "1px solid var(--border-subtle, #E9E9E7)",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span className="field-label" style={{ fontWeight: 600 }}>
+                        動作役割（自動推定）:
+                      </span>
+                      <select
+                        className="select-box"
+                        style={{ width: "auto", minWidth: 130 }}
+                        value={role}
+                        onChange={(e) =>
+                          onUpdateVideoRole(v0.pose_dir, e.target.value as CameraRole)
+                        }
+                      >
+                        <option value="approach">助走</option>
+                        <option value="takeoff">踏切</option>
+                        <option value="flight">空中・着地</option>
+                      </select>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span className="field-label" title={rec.desc}>
+                        推奨平滑化: {rec.label}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() =>
+                          onConfigChange({
+                            ...config,
+                            smoothing: { ...config.smoothing, ...rec.patch },
+                          })
+                        }
+                        title={rec.desc}
+                      >
+                        この役割の推奨平滑化を適用
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           ) : (
             <>
@@ -276,6 +390,23 @@ export const Step1InputView: React.FC<Step1InputViewProps> = ({
                       </span>
                     </label>
                     <div className="input-with-btn">
+                      <select
+                        className="select-box"
+                        style={{ width: "auto", padding: "2px 6px", fontSize: 12 }}
+                        value={
+                          annotationsByVideo[v.pose_dir]?.camera_role ??
+                          v.inferred_role ??
+                          "takeoff"
+                        }
+                        onChange={(e) =>
+                          onUpdateVideoRole(v.pose_dir, e.target.value as CameraRole)
+                        }
+                        title="この動画の動作役割（助走 / 踏切 / 空中・着地）"
+                      >
+                        <option value="approach">助走</option>
+                        <option value="takeoff">踏切</option>
+                        <option value="flight">空中・着地</option>
+                      </select>
                       <span className="field-label num">
                         {v.fps.toFixed(0)}fps / {v.total_frames}F
                       </span>

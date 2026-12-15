@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { computeNiceAxis, formatNiceTick } from "../utils/niceTicks";
 import type {
   MidHipCurve,
   PipelineConfig,
@@ -145,7 +146,7 @@ const MidHipChart: React.FC<MidHipChartProps> = ({
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  const { xMin, xMax, yMin, yMax } = useMemo(() => {
+  const { xMin, xMax, yMin, yMax, xAxis, yAxis } = useMemo(() => {
     let mnX = Infinity;
     let mxX = -Infinity;
     let mnY = Infinity;
@@ -179,29 +180,33 @@ const MidHipChart: React.FC<MidHipChartProps> = ({
       mnY = 0;
       mxY = 1;
     }
-    if (Math.abs(mxX - mnX) < 1e-6) {
-      mnX -= 0.5;
-      mxX += 0.5;
-    }
-    if (Math.abs(mxY - mnY) < 1e-6) {
-      mnY -= 0.5;
-      mxY += 0.5;
-    }
-    const mxPad = isTimeChart ? 0 : 0.05 * (mxX - mnX);
-    const myPad = 0.09 * (mxY - mnY);
+    const yAx = computeNiceAxis(mnY, mxY, {
+      targetTicks: 5,
+      includeZeroIfNear: true,
+      isTime: false,
+    });
+    const xAx = computeNiceAxis(mnX, mxX, {
+      targetTicks: 6,
+      includeZeroIfNear: !isTimeChart,
+      isTime: isTimeChart,
+    });
     return {
-      xMin: mnX - mxPad,
-      xMax: mxX + mxPad,
-      yMin: mnY - myPad,
-      yMax: mxY + myPad,
+      xMin: isTimeChart ? mnX : xAx.min,
+      xMax: isTimeChart ? (mxX > mnX ? mxX : mnX + 1) : xAx.max,
+      yMin: yAx.min,
+      yMax: yAx.max,
+      xAxis: xAx,
+      yAxis: yAx,
     };
   }, [rawX, rawY, primaryX, primaryY, comparisons, showRaw, isTimeChart]);
 
   const toX = (v: number) => padL + ((v - xMin) / (xMax - xMin)) * plotW;
   const toY = (v: number) => padT + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
 
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => yMin + r * (yMax - yMin));
-  const xTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => xMin + r * (xMax - xMin));
+  const yTicks = yAxis.ticks;
+  const xTicks = isTimeChart
+    ? xAxis.ticks.filter((xv) => xv >= xMin - 1e-9 && xv <= xMax + 1e-9)
+    : xAxis.ticks;
 
   const handlePointer = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!isTimeChart || !onCursorFrameChange || timesSlice.length === 0) return;
@@ -256,62 +261,69 @@ const MidHipChart: React.FC<MidHipChartProps> = ({
         onPointerDown={handlePointer}
         onPointerMove={handlePointer}
       >
-        {yTicks.map((yv, i) => (
-          <g key={`yt-${i}`}>
-            <line
-              x1={padL}
-              y1={toY(yv)}
-              x2={W - padR}
-              y2={toY(yv)}
-              stroke="#EFEFED"
-              strokeWidth={1}
-            />
-            <text
-              x={padL - 7}
-              y={toY(yv) + 3.5}
-              textAnchor="end"
-              fontSize={10.5}
-              fill="#787774"
-              className="num"
-            >
-              {yv.toFixed(2)}
-            </text>
-          </g>
-        ))}
+        {yTicks.map((yv, i) => {
+          const isZero = Math.abs(yv) < 1e-9;
+          return (
+            <g key={`yt-${i}`}>
+              <line
+                x1={padL}
+                y1={toY(yv)}
+                x2={W - padR}
+                y2={toY(yv)}
+                stroke={isZero ? "#64748B" : "#EFEFED"}
+                strokeWidth={isZero ? 1.4 : 1}
+              />
+              <text
+                x={padL - 7}
+                y={toY(yv) + 3.5}
+                textAnchor="end"
+                fontSize={10.5}
+                fontWeight={isZero ? 700 : 400}
+                fill={isZero ? "#374151" : "#787774"}
+                className="num"
+              >
+                {formatNiceTick(yv, yAxis.step)}
+              </text>
+            </g>
+          );
+        })}
 
-        {xTicks.map((xv, i) => (
-          <g key={`xt-${i}`}>
-            <line
-              x1={toX(xv)}
-              y1={padT}
-              x2={toX(xv)}
-              y2={padT + plotH}
-              stroke="#F4F4F2"
-              strokeWidth={1}
-            />
-            <text
-              x={toX(xv)}
-              y={H - 8}
-              textAnchor="middle"
-              fontSize={10.5}
-              fill="#787774"
-              className="num"
-            >
-              {xv.toFixed(2)}
-              {xUnit}
-            </text>
-          </g>
-        ))}
+        {xTicks.map((xv, i) => {
+          const isZeroX = !isTimeChart && Math.abs(xv) < 1e-9;
+          return (
+            <g key={`xt-${i}`}>
+              <line
+                x1={toX(xv)}
+                y1={padT}
+                x2={toX(xv)}
+                y2={padT + plotH}
+                stroke={isZeroX ? "#94A3B8" : "#F4F4F2"}
+                strokeWidth={isZeroX ? 1.2 : 1}
+              />
+              <text
+                x={toX(xv)}
+                y={H - 8}
+                textAnchor="middle"
+                fontSize={10.5}
+                fontWeight={isZeroX ? 700 : 400}
+                fill={isZeroX ? "#374151" : "#787774"}
+                className="num"
+              >
+                {formatNiceTick(xv, xAxis.step)}
+                {xUnit}
+              </text>
+            </g>
+          );
+        })}
 
-        {showGroundGuide && yMin <= 0 && yMax >= 0 && (
+        {showGroundGuide && yMin <= 0 && yMax >= 0 && !yTicks.some((yv) => Math.abs(yv) < 1e-9) && (
           <line
             x1={padL}
             y1={toY(0)}
             x2={W - padR}
             y2={toY(0)}
-            stroke="#D3D3CE"
-            strokeWidth={1.2}
-            strokeDasharray="4 4"
+            stroke="#64748B"
+            strokeWidth={1.4}
           />
         )}
 

@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import matplotlib
+from matplotlib.ticker import FixedLocator, FormatStrFormatter
 import numpy as np
 
 matplotlib.use("Agg")
@@ -189,6 +190,76 @@ def _draw_event_lines(
                 )
 
 
+def _compute_nice_axis(
+    raw_min: float,
+    raw_max: float,
+    target_ticks: int = 5,
+    include_zero_if_near: bool = True,
+) -> tuple[float, float, float, list[float]]:
+    """Compute Nice Numbers (1, 2, 2.5, 5 * 10^k) ticks anchored at 0."""
+    lo = float(raw_min) if np.isfinite(raw_min) else 0.0
+    hi = float(raw_max) if np.isfinite(raw_max) else 1.0
+    if hi < lo:
+        lo, hi = hi, lo
+
+    raw_span = hi - lo
+    if raw_span < 1e-9:
+        if abs(lo) < 1e-9:
+            lo, hi = 0.0, 1.0
+        elif lo > 0:
+            lo = 0.0 if (include_zero_if_near and lo <= 1.0) else lo - 0.5
+            hi = hi + 0.5
+        else:
+            lo = lo - 0.5
+            hi = 0.0 if (include_zero_if_near and abs(hi) <= 1.0) else hi + 0.5
+    elif include_zero_if_near:
+        if lo > 0 and lo <= 0.35 * raw_span:
+            lo = 0.0
+        elif hi < 0 and abs(hi) <= 0.35 * raw_span:
+            hi = 0.0
+
+    span = max(1e-9, hi - lo)
+    raw_step = span / max(2, target_ticks - 1)
+    exp = int(np.floor(np.log10(raw_step)))
+    mag = 10.0 ** exp
+    norm = raw_step / mag
+    if norm <= 1.0:
+        base = 1.0
+    elif norm <= 2.0:
+        base = 2.0
+    elif norm <= 2.5:
+        base = 2.5
+    elif norm <= 5.0:
+        base = 5.0
+    else:
+        base = 10.0
+    step = base * mag
+
+    k_min = 0 if abs(lo) < 1e-12 else int(np.floor(lo / step + 1e-9))
+    k_max = 0 if abs(hi) < 1e-12 else int(np.ceil(hi / step - 1e-9))
+    if k_max <= k_min:
+        k_max = k_min + 1
+
+    ticks = [
+        0.0 if abs(k * step) < 1e-12 else float(round(k * step, 10))
+        for k in range(k_min, k_max + 1)
+    ]
+    return ticks[0], ticks[-1], step, ticks
+
+
+def _apply_nice_y_axis(ax: plt.Axes, values_list: list[np.ndarray]) -> None:
+    """Apply Nice Numbers Y-axis ticks anchored at 0 and draw a solid zero reference line."""
+    fin_vals = [v[np.isfinite(v)] for v in values_list if np.any(np.isfinite(v))]
+    if not fin_vals:
+        return
+    all_v = np.concatenate(fin_vals)
+    ymin, ymax, _, ticks = _compute_nice_axis(float(np.min(all_v)), float(np.max(all_v)))
+    ax.set_ylim(ymin, ymax)
+    ax.yaxis.set_major_locator(FixedLocator(ticks))
+    if ymin <= 1e-12 and ymax >= -1e-12:
+        ax.axhline(0.0, color="#475569", linewidth=1.25, zorder=1.5)
+
+
 def _render_metric_panel(
     ax: plt.Axes,
     t: np.ndarray,
@@ -221,6 +292,11 @@ def _render_metric_panel(
     ax.spines["left"].set_color("#94A3B8")
     ax.spines["bottom"].set_color("#94A3B8")
     ax.grid(True, which="major", color="#E4E9F0", linewidth=0.7)
+
+    vals_for_scale: list[np.ndarray] = [s.values for s in metric.series]
+    if cfg.show_raw:
+        vals_for_scale.extend(s.raw_values for s in metric.series if s.raw_values is not None)
+    _apply_nice_y_axis(ax, vals_for_scale)
 
     if output is not None and sl is not None:
         _draw_event_lines(ax, output, sl, show_labels=show_event_labels)
@@ -275,6 +351,7 @@ def _export_approach_steps_svg(
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     ax.grid(True, axis="y", color="#E4E9F0", linewidth=0.7)
+    _apply_nice_y_axis(ax, [vx_mean, vx_max, vx_con])
     ax.legend(frameon=False, fontsize=style["legend_size"], loc="best")
     fig.tight_layout()
     out_path = output_dir / f"{prefix}_approach_steps.svg"

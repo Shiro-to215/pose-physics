@@ -114,7 +114,10 @@ export const Step3MetricsView: React.FC<Step3MetricsViewProps> = ({
           ann
         );
         setAnalysis(res);
-        if (!ann && res.annotations) {
+        if (
+          res.annotations &&
+          (!ann || (ann.events.length === 0 && ann.steps.length === 0))
+        ) {
           onUpdateAnnotations(pDir, res.annotations);
         }
         setCursorFrame((prev) => {

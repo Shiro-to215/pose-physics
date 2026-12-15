@@ -169,6 +169,7 @@ export interface VideoDescriptor {
   image_size: [number, number];
   total_frames: number;
   enabled: boolean;
+  inferred_role?: CameraRole;
 }
 
 export interface ResolveVideosResponse {
